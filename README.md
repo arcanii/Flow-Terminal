@@ -37,6 +37,8 @@
 
 <p align="center">
   <a href="#install"><b>Download Flow</b></a> ·
+  <a href="#whats-new-in-0149"><b>What's new</b></a> ·
+  <a href="#requirements"><b>Requirements</b></a> ·
   <a href="docs/manual/install.md"><b>Install</b></a> ·
   <a href="#documentation"><b>Documentation</b></a> ·
   <a href="CONTRIBUTING.md"><b>Contributing</b></a>
@@ -53,6 +55,50 @@ protocol](docs/manual/images.md), so tools like `viu` and `timg` draw images rig
 terminal, and they ride the liquid and glow under the CRT like the text.
 
 ![Flow with the assistant panel open](docs/screenshots/main.png)
+
+## What's new in 0.1.49
+
+Tabs come in groups now, on Windows, macOS and Linux.
+
+| | |
+| --- | --- |
+| ![The tab sidebar popped out over the terminal: tabs under their groups, each saying what it's doing](docs/screenshots/tab-sidebar.png) | ![The assistant's model list, the provider's own models below Flow's](docs/screenshots/assistant-models.png) |
+| The [tab sidebar](docs/manual/terminal.md#the-tab-sidebar), new in 0.1.49 | `/model` with the [provider's own models](docs/manual/assistant.md#models), new in 0.1.48 |
+
+- **Name your tabs.** Double-click the tab in front, or choose **Rename**
+  from its menu, and type its name in place. Tabs keep the number they
+  opened with, so closing one no longer renumbers the rest
+  ([Naming a tab](docs/manual/terminal.md#naming-a-tab)).
+- **Groups of tabs.** Put tabs into named, colored groups, which stand
+  together in the title bar, marked in their color. A tab opened from a
+  group joins it, and Flow keeps your groups between launches
+  ([Groups of tabs](docs/manual/terminal.md#groups-of-tabs)).
+- **The tab sidebar.** `Ctrl+Shift+S` (`⇧⌘S` on macOS) lists every tab
+  under its group, each with what it's doing: a build's progress, the
+  command running, how the last one ended (✓ or ✗), or the git branch it's
+  on. It pops out over the terminal, or stays pinned beside it
+  ([The tab sidebar](docs/manual/terminal.md#the-tab-sidebar)).
+- **Drag them.** Drag a tab in the sidebar, or along the title bar, into a
+  group, out of one, or anywhere among the tabs. Drag a group's header to
+  move the whole group.
+- **A theme for a group.** Its tabs wear it unless they have one of their
+  own, and tabs opened from the group start in it.
+- **Closing a busy tab asks first**, so a running build isn't lost to a
+  stray click.
+
+**Lately:**
+- **0.1.48:** `/model` lists the models each provider offers, so a model
+  released today can be chosen today. Your own [themes](docs/manual/themes.md)
+  can wear the Flow notanAmiga CLI's window frame, and
+  [3D models](docs/manual/images.md#3d-models) draw more of glTF: brushed
+  metal, soap-bubble films, instanced forests, and files compressed with
+  meshopt or Draco.
+- **0.1.47:** Flow's source opened, under the MIT License. The assistant's
+  input became a real text box, which brings back what you sent with ↑,
+  and `/model` switches the assistant's model from its panel.
+
+Every release's notes are on the
+[releases page](https://github.com/arcanii/Flow-releases/releases).
 
 ## Why Flow
 
@@ -193,6 +239,47 @@ much the same on Windows, macOS and Linux?**
 | ![The tab sidebar pinned beside a split tab, two groups in it](docs/screenshots/tab-sidebar-pinned.png) | ![The command palette](docs/screenshots/palette.png) |
 | Tabs in [groups](docs/manual/terminal.md#groups-of-tabs), in the [sidebar](docs/manual/terminal.md#the-tab-sidebar) pinned beside the terminal | The [command palette](docs/manual/terminal.md#the-command-palette), which reaches everything |
 
+## Requirements
+
+### Windows
+
+- **System:** Windows 10 or 11, 64-bit (x64). On Windows 11 on Arm, the
+  same build runs through Windows' x64 emulation.
+- **Graphics:** a GPU with Direct3D 12. Without one, as in some virtual
+  machines, Windows draws Flow on the CPU, which is slower.
+- **Shells:** cmd and PowerShell, which come with Windows; bash from Git
+  Bash, MSYS2 or WSL, or the BusyBox that comes with Flow.
+- **The assistant's key** stays in Windows' Credential Manager.
+- **Tested on** Windows 11, on x64 and on Arm.
+
+### macOS
+
+- **System:** macOS 11 (Big Sur) or later.
+- **Processor:** Apple silicon (M1 or later). There's no build for Intel
+  Macs yet.
+- **Graphics:** Metal, which every Mac on macOS 11 has.
+- **Shells:** zsh and bash, which come with macOS (Homebrew's bash where
+  it's installed).
+- **The assistant's key** stays in the Keychain.
+- **Tested on** macOS 27.
+
+### Linux
+
+- **System:** x86-64, with glibc 2.31 or newer: Ubuntu 20.04, Debian 11,
+  or anything since. Wayland or X11. There's no Arm64 release yet; Flow
+  [builds from its source](docs/development.md#linux-release) on Arm64.
+- **Graphics:** Vulkan, with Mesa's drivers or NVIDIA's. Where there's
+  only OpenGL, as in some virtual machines, Flow draws with that and its
+  glass is opaque; without a GPU, Mesa's lavapipe draws it on the CPU.
+- **Sound:** ALSA's library (`libasound2`, which desktops have), which
+  carries it on to PipeWire or PulseAudio. Without it Flow is silent.
+- **Shells:** zsh and bash; `/bin/sh` where there's neither.
+- **The assistant's key** stays in the Secret Service: GNOME Keyring or
+  KWallet.
+- **By desktop:** the blur behind the glass shows on KDE Plasma, and the
+  drop-down hotkey and Always on top need an X11 session.
+- **Tested on** Ubuntu 26.04 with GNOME, on Wayland.
+
 ## Install
 
 <div align="center">
@@ -217,16 +304,16 @@ much the same on Windows, macOS and Linux?**
 </table>
 </div>
 
-- **Windows 10/11 (x64):** `Flow-<version>-setup.exe` from the [latest
+- **Windows:** `Flow-<version>-setup.exe` from the [latest
   release](https://github.com/arcanii/Flow-releases/releases/latest), or the
   portable zip beside it.
-- **macOS 11 or later:** `Flow-<version>-macos.dmg` from the newest `-macos`
-  release on the [releases page](https://github.com/arcanii/Flow-releases/releases);
+- **macOS:** `Flow-<version>-macos.dmg` from the newest `-macos` release on
+  the [releases page](https://github.com/arcanii/Flow-releases/releases);
   drag Flow to Applications.
-- **Linux (x86-64, Wayland or X11, glibc 2.31 or newer):** from the newest
-  `-linux` release, `sudo apt install ./Flow-<version>-linux-amd64.deb` on
-  Debian or Ubuntu, or unpack `Flow-<version>-linux-x86_64.tar.gz` and run its
-  `install.sh` on any Linux.
+- **Linux:** from the newest `-linux` release,
+  `sudo apt install ./Flow-<version>-linux-amd64.deb` on Debian or Ubuntu,
+  or unpack `Flow-<version>-linux-x86_64.tar.gz` and run its `install.sh`
+  on any Linux.
 
 Installed copies update themselves, and Flow refuses any update that isn't
 signed with its key. [Install](docs/manual/install.md) has the details for each

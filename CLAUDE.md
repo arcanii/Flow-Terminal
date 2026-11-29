@@ -14,11 +14,15 @@ decided 2026-11-26, after the ArtCraft repositories' brand license): a fork
 changes them unless it's pristine, and CONTRIBUTING's Forks says where
 each is, so a change that adds a place the name, icon or identity lives
 adds it there too. README.md is short: the icon and
-shields, then "Why Flow", the pitch (written 2026-11-23: Omarchy's way
+shields, then "What's new" (from 2026-11-29: the latest release's
+features, with a picture, and a line each for the two before; each
+release brings it up to date once it's out on every system, with the
+links), "Why Flow", the pitch (written 2026-11-23: Omarchy's way
 of working on the computer you have, AI running your PC, old machines, an
 exciting terminal, the everyday things on every OS), whose claims link to
-the manual's sections that hold them, a short tour, install, getting
-started, and the index of the docs (its Documentation section, which each
+the manual's sections that hold them, a short tour, the requirements of
+each system (kept as `docs/manual/install.md` and `docs/status.md` have
+them), install, getting started, and the index of the docs (its Documentation section, which each
 page's first line links back to). CONTRIBUTING.md tells contributors how
 to build and test and the house style below, with `.github/`'s issue and
 pull request templates, and CODE_OF_CONDUCT.md how they treat each other
