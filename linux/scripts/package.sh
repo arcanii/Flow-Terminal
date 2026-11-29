@@ -189,9 +189,22 @@ tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+
 if [[ -n "$glibc" ]]; then runs="glibc $glibc and newer"; else runs="this computer's glibc and newer"; fi
 echo "$out/$tarball ($reported, $triple, for $runs)"
 
+# The tag the release takes in this repository once it's published
+# (linux/RELEASING.md's step 9), on the commit it was built from. A test
+# build, dirty or DEV, takes none.
+say_tag() {
+  [[ "$allow_dirty" = 0 ]] || return 0
+  echo
+  echo "Once v$version-linux is published, tag the commit it was built from here, and push the tag:"
+  echo "  git tag -a v$version-linux $(git rev-parse --short=12 HEAD) -m \"Flow $version for Linux (build $build_number)\" \\"
+  echo "      -m \"https://github.com/arcanii/Flow-releases/releases/tag/v$version-linux\""
+  echo "  git push origin v$version-linux"
+}
+
 # The .deb: the same files under /usr.
 if ! command -v dpkg-deb >/dev/null; then
   echo "No dpkg-deb here, so no .deb."
+  say_tag
   exit 0
 fi
 case "$arch" in
@@ -238,3 +251,4 @@ debfile="Flow-$version-linux-$deb_arch.deb"
 dpkg-deb --root-owner-group -Zxz --build "$deb" "$out/$debfile" >/dev/null
 (cd "$out" && sha256sum "$debfile" > "$debfile.sha256")
 echo "$out/$debfile (flow-terminal $deb_version, $deb_arch, needs glibc $glibc_need)"
+say_tag

@@ -3888,6 +3888,16 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
   updaters out already read it. flowapp's catalog checks and the carried
   apps (`check_apps`, `keep_carried_apps`) still run in every release
   build: they install other programs, never Flow.
+- **Each release is tagged here** (from 2026-11-29, on the user's word;
+  0.1.47 to 0.1.49 tagged then): once a system's release is out, the
+  commit it was built from takes an annotated tag named as its release in
+  Flow-releases (`v<ver>-macos`, Windows' `v<ver>`, `v<ver>-linux`),
+  "Flow <ver> for <system> (build <build>)" with the release's link, and
+  the tag is pushed. `release.sh`'s and `release.ps1`'s Next lists and
+  `package.sh`'s last lines print the commands with the commit put in,
+  and each RELEASING.md has the step. Nothing reads the tags: the build
+  number is still the commit count. flowapp's releases, one holding each
+  system's download, take none.
 - Releases and the signed update feeds (`appcast.xml` for
   Windows, `appcast-macos.xml` for macOS, `appcast-linux-<arch>.xml` for
   Linux) go to the public `arcanii/Flow-releases`, apart from the source. macOS and Linux releases

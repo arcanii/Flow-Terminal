@@ -167,6 +167,21 @@ leave the portable one stale.
    `README.md`, change the version under "Download for Windows", at the
    top and under Install, to `<ver>`. Its link opens Flow-releases' latest
    release and needs no change.
+7. **Tag the commit it was built from** in this repository, and push the
+   tag, once the release is out:
+   ```powershell
+   git tag -a v<ver> <commit> -m "Flow <ver> for Windows (build <build>)" `
+       -m "https://github.com/arcanii/Flow-releases/releases/tag/v<ver>"
+   git push origin v<ver>
+   ```
+   `release.ps1`'s Next list prints these with the commit and the build put
+   in. Each of Flow's releases has its tag here from 0.1.47 on (tagged
+   2026-11-29), named as its release in Flow-releases is (`v<ver>-macos`,
+   Windows' `v<ver>`, `v<ver>-linux`), so the tag leads to the release and
+   the release to its source. A release found untagged later: with no
+   merge commits, the build names the commit, the `<build> - 2000`th
+   (`build_offset`),
+   `git rev-list --reverse HEAD | Select-Object -Index (<n> - 1)`.
 
 ## flowapp's apps
 

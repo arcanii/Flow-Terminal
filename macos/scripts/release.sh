@@ -91,6 +91,7 @@ if awk '/^\[workspace\.metadata\.flow\]/ { f = 1; next } /^\[/ { f = 0 } f && /^
 fi
 offset="$(awk '/^\[workspace\.metadata\.flow\]/ { f = 1; next } /^\[/ { f = 0 } f && /^build_offset *=/ { gsub(/[^0-9]/, ""); print; exit }' Cargo.toml)"
 build="$(( $(git rev-list --count HEAD) + ${offset:-0} ))"
+commit="$(git rev-parse --short=12 HEAD)"
 echo "Flow $shown (build $build)"
 if [[ -z "$allow_dirty" && -n "$(git status --porcelain)" ]]; then
   die "uncommitted changes. Commit first, since the build number names HEAD (or pass --allow-dirty for a test build)."
@@ -298,6 +299,10 @@ Next (macos/RELEASING.md has the details):
      (signs it with Flow's key from the Keychain and writes target/dist/appcast-macos.xml)
   3. Commit target/dist/appcast-macos.xml as appcast-macos.xml on main in arcanii/Flow-releases.
   4. In that repo's README.md, point the macOS links at v$shown-macos, then commit and push.
+  5. Tag the commit it was built from in this repository, and push the tag:
+        git tag -a v$shown-macos $commit -m "Flow $shown for macOS (build $build)" \
+            -m "https://github.com/arcanii/Flow-releases/releases/tag/v$shown-macos"
+        git push origin v$shown-macos
 EOF
 [[ -n "$notarize" ]] || echo "Not notarized: run again with --notarize before publishing."
 [[ "$updates" == 1 ]] || echo "It never updates itself (--no-updates): don't put it in Flow's appcast, where every Flow would update to it and then stop."

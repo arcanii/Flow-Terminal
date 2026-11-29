@@ -70,6 +70,7 @@ $build = (git -C $root rev-list --count HEAD).Trim()
 if ($LASTEXITCODE) { throw 'git rev-list failed' }
 $build = "$([int]$build + $offset)"
 $full = "$ver.$build"
+$commit = (git -C $root rev-parse --short=12 HEAD).Trim()
 Write-Host "Flow $shown (build $build)"
 
 if (-not $AllowDirty -and (git -C $root status --porcelain)) {
@@ -233,4 +234,7 @@ Next (windows\RELEASING.md has the details):
   2. pwsh windows\scripts\make-appcast.ps1 -Version $full -Tag v$shown -SetupExe target\dist\Flow-$shown-setup.exe
      (signs with ~\.flow-signing\flow-update.key; for a Mac signature add -Signature <sig>)
   3. Commit target\dist\appcast.xml as appcast.xml on main in arcanii/Flow-releases.
+  4. Tag the commit it was built from in this repository, and push the tag:
+        git tag -a v$shown $commit -m "Flow $shown for Windows (build $build)" -m "https://github.com/arcanii/Flow-releases/releases/tag/v$shown"
+        git push origin v$shown
 "@

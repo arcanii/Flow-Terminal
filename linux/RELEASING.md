@@ -161,6 +161,21 @@ Windows releases are in [macos/RELEASING.md](../macos/RELEASING.md) and
    Then commit there and push, which publishes it: every AUR helper
    offers it at once, so only when asked. A Flow the package installed
    only says a release is out (0.1.48 on), its AUR helper installing it.
+9. **Tag the commit it was built from** in this repository, and push the
+   tag, once the release is out:
+   ```sh
+   git tag -a v<ver>-linux <commit> -m "Flow <ver> for Linux (build <build>)" \
+       -m "https://github.com/arcanii/Flow-releases/releases/tag/v<ver>-linux"
+   git push origin v<ver>-linux
+   ```
+   `package.sh`'s last lines print these with the commit and the build put
+   in. Each of Flow's releases has its tag here from 0.1.47 on (tagged
+   2026-11-29), named as its release in Flow-releases is (`v<ver>-macos`,
+   Windows' `v<ver>`, `v<ver>-linux`), so the tag leads to the release and
+   the release to its source. A release found untagged later: with no
+   merge commits, the build names the commit, the `<build> - 2000`th
+   (`build_offset`):
+   `git rev-list --reverse HEAD | sed -n <n>p`.
 
 ## flowapp's apps
 

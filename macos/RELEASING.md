@@ -121,6 +121,20 @@ All commands below run from the repo root. The scripts are in
    and change the version under that link to `<ver>`. It's plain text: a
    shields.io badge there broke when GitHub's image proxy couldn't reach
    shields.io.
+7. **Tag the commit it was built from** in this repository, and push the
+   tag, once the release is out:
+   ```sh
+   git tag -a v<ver>-macos <commit> -m "Flow <ver> for macOS (build <build>)" \
+       -m "https://github.com/arcanii/Flow-releases/releases/tag/v<ver>-macos"
+   git push origin v<ver>-macos
+   ```
+   `release.sh`'s Next list prints these with the commit and the build put
+   in. Each of Flow's releases has its tag here from 0.1.47 on (tagged
+   2026-11-29), named as its release in Flow-releases is (`v<ver>-macos`,
+   Windows' `v<ver>`, `v<ver>-linux`), so the tag leads to the release and
+   the release to its source. A release found untagged later: with no
+   merge commits, the build names the commit, the `<build> - 2000`th
+   (`build_offset`), `git rev-list --reverse HEAD | sed -n <n>p`.
 
 ## flowapp's apps
 
