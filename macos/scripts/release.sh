@@ -300,7 +300,7 @@ Next (macos/RELEASING.md has the details):
   3. Commit target/dist/appcast-macos.xml as appcast-macos.xml on main in arcanii/Flow-releases.
   4. In that repo's README.md, point the macOS links at v$shown-macos, then commit and push.
   5. Tag the commit it was built from in this repository, and push the tag:
-        git tag -a v$shown-macos $commit -m "Flow $shown for macOS (build $build)" \
+        git tag -a v$shown-macos $commit -m "Flow $shown for macOS (build $build)" \\
             -m "https://github.com/arcanii/Flow-releases/releases/tag/v$shown-macos"
         git push origin v$shown-macos
 EOF
