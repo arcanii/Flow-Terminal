@@ -3836,7 +3836,12 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
 - A patch release adds a fourth number to what people see: `patch` under
   `[workspace.metadata.flow]` (`build_number::shown_version`: 0.1.25 with
   `patch = 1` was `version::VERSION` `0.1.25.1`), back to 0 when `version`
-  goes up. It was 0 for 0.1.49, on every system, which brought tabs in
+  goes up. It was 0 for 0.1.50, on every system, which brought the
+  assistant's panel resized by dragging its top edge
+  (`docs/design/panel-height.md`), a server's address on a tab's line
+  (`docs/design/tab-address.md`) and Flow's Homebrew tap
+  (`docs/design/homebrew-tap.md`; decided 2026-11-30), the Mac's first.
+  It was 0 for 0.1.49, on every system, which brought tabs in
   groups (`docs/design/tab-groups.md`: tab names typed in place, groups
   marked in the title bar, the tab sidebar popped out or pinned, tabs and
   groups dragged in it and along the title bar, a group's theme and the
