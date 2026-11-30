@@ -49,7 +49,9 @@ own on 2026-11-28 and started on 2026-11-30, on the user's word, for
   - **Windows:** `GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_LISTENER`
     for IPv4 and IPv6, each row's owning process matched to the pane's
     (`windows/src/processes.rs`). Written on the Mac without being built,
-    for Windows' release to build and try.
+    it built and passed on Windows as written for Windows' 0.1.50, whose
+    try found servers in PowerShell, cmd and Git Bash tabs (WSL's not
+    tried).
 - **When:** on the `flow-usage` thread with the tabs' programs
   (`App::ask_usage`), at most every `USAGE_EVERY` (a second), while the
   sidebar is out as well as while a tab's card or About's Resources shows;
