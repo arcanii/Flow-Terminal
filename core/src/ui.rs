@@ -4685,7 +4685,9 @@ fn draw_row_menu(c: &mut Canvas<'_>, v: &View<'_>, menu: &SidebarMenu, at: Rect,
 
 /// What a tab or a pane is doing, on the line under its name in the
 /// sidebar: a program's progress as a thin bar and its share, the command
-/// running after a steady dot, how the last ended after a ✓ or ✗, the git
+/// running after a steady dot (and where it listens, `· localhost:5173`),
+/// where a pane's programs listen with none running, how the last ended
+/// after a ✓ or ✗, the git
 /// branch its folder's checkout is on after a branch's picture (a commit's
 /// where it's detached), or the folder, cut from its start. None of it
 /// moves, so none keeps frames coming.
@@ -4704,10 +4706,29 @@ fn draw_sidebar_line(c: &mut Canvas<'_>, (x, y): (f32, f32), room: f32, line: &c
             c.rect(x, by, bar * share, bh, rgba(color, if percent.is_some() { 0.9 } else { 0.4 }), bh * 0.5);
             c.text(x + bar + 8.0 * s, y, &label, rgba(DIM, 1.0), false);
         }
-        Line::Running(command) => {
+        Line::Running { command, address } => {
             let d = 6.0 * s;
             c.rect(x, y + (ch - d) * 0.5, d, d, rgba(ACCENT, 0.95), d);
-            c.text(x + d + 6.0 * s, y, &fit(c, command, (room - d - 6.0 * s).max(0.0)), rgba(FOREGROUND, 0.75), false);
+            let tx = x + d + 6.0 * s;
+            // Where it listens, whole, at the end; the command cut first.
+            let (at, aw) = match address {
+                Some(a) => {
+                    let words = format!(" · {}", crate::tab_sidebar::address_words(a));
+                    let w = c.text_width(&words).min((room - (tx - x)).max(0.0));
+                    (Some(words), w)
+                }
+                None => (None, 0.0),
+            };
+            let end = c.text(tx, y, &fit(c, command, (room - (tx - x) - aw).max(0.0)), rgba(FOREGROUND, 0.75), false);
+            if let Some(words) = at {
+                c.text(end, y, &fit(c, &words, aw), rgba(ACCENT2, 0.9), false);
+            }
+        }
+        Line::Listening(address) => {
+            let d = 6.0 * s;
+            c.rect(x, y + (ch - d) * 0.5, d, d, rgba(ACCENT2, 0.85), d);
+            let tx = x + d + 6.0 * s;
+            c.text(tx, y, &fit(c, &crate::tab_sidebar::address_words(address), (room - (tx - x)).max(0.0)), rgba(ACCENT2, 0.9), false);
         }
         Line::Ended { command, ok } => {
             let (mark, color) = if *ok { ("✓", GOOD) } else { ("✗", BAD) };

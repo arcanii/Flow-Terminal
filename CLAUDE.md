@@ -2365,7 +2365,20 @@ its folder's place (`Line::Branch`, `ui::draw_branch_mark`), read by
 `gitdir:` too) and `HEAD`, never running `git`, on this computer only
 (Git Bash's `/c/…` read as `C:\…`, `tools::windows_path`), on
 a `flow-git` thread (`App::ask_branches`, `UserEvent::GitHead`), kept per
-folder (`git_branch::Branches`) until a command ends there.
+folder (`git_branch::Branches`) until a command ends there. Where a pane's
+programs listen on TCP ports its line says where
+(`docs/design/tab-address.md`): `Platform::listening` (the Mac's
+`proc_pidfdinfo` into a hand-written `socket_fdinfo`, held to its 792
+bytes, `macos/src/processes.rs`; Linux's `/proc/<pid>/fd` links matched to
+`net/tcp` and `tcp6`, `resources::linux_listening`; Windows'
+`GetExtendedTcpTable`, `windows/src/processes.rs`) reads them with the
+programs on the `flow-usage` thread while the sidebar or a tab's card
+shows (`App::ask_usage`, `Reading::listening`), `resources::address`
+makes them `localhost:<port>` (the lowest, `more` counted), believed
+`ADDRESS_KEPT` after the last reading (`App::pane_address`), shown after
+the command running or alone (`Line::Running`'s `address`,
+`Line::Listening`, before how the last ended), and a tab's menu opens it
+(`MenuItem::OpenAddress`, `tab_menu`'s `listens`, `App::open_url`).
 
 **Recording the terminal.** `Command::Record` (⇧⌘R, and `keys.rs`'s
 `RECORD_ELSEWHERE`: Ctrl+Alt+Shift+R on Windows, Ctrl+Alt+Shift+V on

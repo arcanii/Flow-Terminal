@@ -388,6 +388,9 @@ struct Resources {
 
 /// How often the tabs' programs are read while their use shows.
 const USAGE_EVERY: Duration = Duration::from_secs(1);
+/// How long a pane's address is believed once it's no longer read (the
+/// sidebar and the cards put away), for a pill's menu's Open.
+const ADDRESS_KEPT: Duration = Duration::from_secs(5);
 /// How long the pointer rests on a tab before its card shows.
 const TAB_CARD_WAIT: Duration = Duration::from_millis(600);
 /// How long a tab's card shows after the keys bring it to the front: long
@@ -10668,9 +10671,13 @@ impl App {
     }
 
     /// Reads the tabs' programs and Flow's own process on a thread, at most
-    /// every `USAGE_EVERY`, while the card under a tab or About's Resources
-    /// shows; the answer comes back as `UserEvent::Usage`.
+    /// every `USAGE_EVERY`, while the card under a tab, About's Resources
+    /// or the tab sidebar shows, and while the sidebar does, the TCP ports
+    /// each pane's programs listen on too (`Platform::listening`); the
+    /// answer comes back as `UserEvent::Usage`.
     fn ask_usage(&mut self) {
+        // The card under a pill reads them too, for its tab's menu's Open.
+        let ports = self.sidebar.is_open() || self.tab_card().is_some();
         let r = &mut self.resources;
         if r.asking || r.asked.is_some_and(|at| at.elapsed() < USAGE_EVERY) {
             return;
@@ -10679,10 +10686,14 @@ impl App {
         let shells: Vec<(SessionId, u32)> = self.tabs.iter().flat_map(|t| &t.panes).filter_map(|p| Some((p.session.id, p.session.pid()?))).collect();
         let (platform, waker) = (self.platform, self.waker.clone());
         let read = move || {
-            let read = |pid| resources::Reading { at: Instant::now(), processes: platform.processes(pid) };
-            let tabs = shells.into_iter().map(|(id, pid)| (id, read(pid))).collect();
+            let read = |pid, ports: bool| {
+                let processes = platform.processes(pid);
+                let listening = if ports { platform.listening(&processes.iter().map(|p| p.pid).collect::<Vec<_>>()) } else { Vec::new() };
+                resources::Reading { at: Instant::now(), processes, listening }
+            };
+            let tabs = shells.into_iter().map(|(id, pid)| (id, read(pid, ports))).collect();
             // Flow alone, not the shells under it.
-            let mut flow = read(std::process::id());
+            let mut flow = read(std::process::id(), false);
             flow.processes.truncate(1);
             waker.send(UserEvent::Usage(tabs, flow));
         };
@@ -10692,6 +10703,10 @@ impl App {
     /// The tabs' programs and Flow's own process, as just read: what each
     /// uses from this reading and the one before.
     fn usage_read(&mut self, tabs: Vec<(SessionId, resources::Reading)>, flow: resources::Reading) {
+        // Where each pane listens, before and after: the sidebar alone is
+        // drawn again only where one changed.
+        let addresses = |r: &Resources| r.tabs.iter().map(|(id, (reading, _))| (*id, resources::address(&reading.listening))).collect::<HashMap<_, _>>();
+        let was = addresses(&self.resources);
         let r = &mut self.resources;
         r.asking = false;
         let step = |before: Option<&(resources::Reading, Option<resources::Programs>)>, now: resources::Reading, root: u32| {
@@ -10706,7 +10721,9 @@ impl App {
         }
         r.tabs = kept;
         r.flow = Some(step(r.flow.as_ref(), flow, std::process::id()));
-        self.request_redraw();
+        if self.tab_card().is_some() || (self.resources.open && self.about.is_some()) || addresses(&self.resources) != was {
+            self.request_redraw();
+        }
     }
 
     /// The tab whose card shows: the pointer has rested on it long enough,
@@ -10720,7 +10737,7 @@ impl App {
 
     /// Whether anything shows what the tabs use, so they're read.
     fn usage_shown(&self) -> bool {
-        self.tab_card().is_some() || (self.resources.open && self.about.is_some())
+        self.tab_card().is_some() || (self.resources.open && self.about.is_some()) || self.sidebar.is_open()
     }
 
     /// What tab `i` uses, as its card and About's table show it.

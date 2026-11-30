@@ -121,6 +121,10 @@ impl Platform for Linux {
         flow_core::resources::linux_live(root)
     }
 
+    fn listening(&self, pids: &[u32]) -> Vec<flow_core::resources::Listening> {
+        flow_core::resources::linux_listening_live(pids)
+    }
+
     /// The socket in Flow's config folder, its peers read from `/proc`.
     fn mcp_listen(&self, handler: flow_core::mcp::bridge::Handler) -> Result<Box<dyn flow_core::mcp::bridge::Listening>, String> {
         use flow_core::mcp::bridge;

@@ -210,8 +210,9 @@ pub fn landing(rows: &[Row], tabs: &[Listed], at: usize) -> Option<usize> {
 
 /// What a pane is doing, as its shell said it: a program's progress (its
 /// share done, none where it says only that it's busy, and whether it
-/// failed), the command running, how the last one ended, its folder, and
-/// the git branch that folder's checkout is on (`git_branch`).
+/// failed), the command running, how the last one ended, its folder, the
+/// git branch that folder's checkout is on (`git_branch`), and where its
+/// programs listen (`resources::address`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Doing {
     pub progress: Option<(Option<u8>, bool)>,
@@ -219,6 +220,7 @@ pub struct Doing {
     pub ended: Option<(String, i32)>,
     pub folder: Option<String>,
     pub branch: Option<crate::git_branch::Head>,
+    pub address: Option<crate::resources::Address>,
 }
 
 /// The line under a tab's (or a pane's) name.
@@ -226,8 +228,11 @@ pub struct Doing {
 pub enum Line {
     /// A program's progress: its share done, and whether it failed.
     Progress { percent: Option<u8>, failed: bool },
-    /// The command running.
-    Running(String),
+    /// The command running, and where its pane's programs listen.
+    Running { command: String, address: Option<crate::resources::Address> },
+    /// Where its pane's programs listen, with no command running (a server
+    /// started in the background).
+    Listening(crate::resources::Address),
     /// How the last command ended, until the next starts.
     Ended { command: String, ok: bool },
     /// The git branch its folder's checkout is on, in the folder's place:
@@ -238,14 +243,19 @@ pub enum Line {
     Nothing,
 }
 
-/// The first of what `doing` has: progress, the command running, how the
-/// last ended, the branch, the folder.
+/// The first of what `doing` has: progress, the command running (with
+/// where it listens), where its programs listen, how the last ended, the
+/// branch, the folder. A server outlasts the commands typed after it, so
+/// where it listens comes before how they ended.
 pub fn line(doing: &Doing) -> Line {
     if let Some((percent, failed)) = doing.progress {
         return Line::Progress { percent, failed };
     }
     if let Some(command) = doing.running.as_ref().filter(|c| !c.is_empty()) {
-        return Line::Running(command.clone());
+        return Line::Running { command: command.clone(), address: doing.address.clone() };
+    }
+    if let Some(address) = &doing.address {
+        return Line::Listening(address.clone());
     }
     if let Some((command, code)) = doing.ended.as_ref().filter(|(c, _)| !c.is_empty()) {
         return Line::Ended { command: command.clone(), ok: *code == 0 };
@@ -256,6 +266,15 @@ pub fn line(doing: &Doing) -> Line {
         (Some(Head::Detached(id)), _) => Line::Branch { name: id.clone(), detached: true },
         (None, Some(folder)) => Line::Folder(folder.clone()),
         (None, None) => Line::Nothing,
+    }
+}
+
+/// Where a pane listens, in words: `localhost:5173`, and how many more
+/// ports there are (`localhost:5173 +1`).
+pub fn address_words(a: &crate::resources::Address) -> String {
+    match a.more {
+        0 => a.shown(),
+        n => tf("sidebar.more_ports", &[("address", &a.shown()), ("n", &n)]),
     }
 }
 
@@ -361,6 +380,8 @@ pub enum MenuItem {
     /// The group wearing the theme at this place among `looks::ids`; none,
     /// Settings' theme again.
     GroupTheme(Option<usize>),
+    /// Where the tab's pane in front listens, opened in the browser.
+    OpenAddress,
     /// Every tab of the group out of it.
     UngroupAll,
     /// Every tab of the group closed.
@@ -381,8 +402,11 @@ pub struct Menu {
 
 /// A tab's menu: Rename, Move to each other group and to a new one,
 /// Ungroup where it's in one, Restart Tab and Close.
-pub fn tab_menu(tab: u64, group: Option<u64>, groups: &TabGroups) -> Menu {
+pub fn tab_menu(tab: u64, group: Option<u64>, groups: &TabGroups, listens: bool) -> Menu {
     let mut items = vec![MenuItem::Rename];
+    if listens {
+        items.push(MenuItem::OpenAddress);
+    }
     items.extend(groups.all().iter().filter(|g| Some(g.id) != group).map(|g| MenuItem::MoveTo(g.id)));
     items.push(MenuItem::MoveToNew);
     if group.is_some() {
@@ -425,8 +449,9 @@ pub fn theme_menu(group: u64, themes: usize, current: Option<usize>) -> Menu {
 }
 
 /// An item's words, in the language in use, for `many` tabs where it acts
-/// on more than one; a theme's by its id among `themes` (`looks::ids`).
-pub fn words(item: MenuItem, groups: &TabGroups, many: usize, themes: &[String]) -> String {
+/// on more than one; a theme's by its id among `themes` (`looks::ids`);
+/// Open by where the tab listens (`address`, `localhost:5173`).
+pub fn words(item: MenuItem, groups: &TabGroups, many: usize, themes: &[String], address: &str) -> String {
     let group = |id: u64| groups.get(id).map(|g| g.name.clone()).unwrap_or_default();
     match item {
         MenuItem::MoveTo(id) if many > 1 => tf("sidebar.move_many_to", &[("n", &many), ("group", &group(id))]),
@@ -443,6 +468,7 @@ pub fn words(item: MenuItem, groups: &TabGroups, many: usize, themes: &[String])
         MenuItem::Theme => t("sidebar.theme").to_string(),
         MenuItem::GroupTheme(None) => t("sidebar.theme_none").to_string(),
         MenuItem::GroupTheme(Some(k)) => themes.get(k).map(|id| crate::looks::name(id)).unwrap_or_default(),
+        MenuItem::OpenAddress => tf("sidebar.open_address", &[("address", &address)]),
         MenuItem::UngroupAll => t("sidebar.ungroup").to_string(),
         MenuItem::CloseGroup => t("sidebar.close_group").to_string(),
     }
@@ -691,10 +717,10 @@ mod tests {
 
     #[test]
     fn the_line_says_progress_then_the_command_running_then_the_last_end_then_the_branch_or_the_folder() {
-        let all = Doing { progress: Some((Some(40), false)), running: Some("cargo build".into()), ended: Some(("make".into(), 2)), folder: Some("~/src".into()), branch: None };
+        let all = Doing { progress: Some((Some(40), false)), running: Some("cargo build".into()), ended: Some(("make".into(), 2)), folder: Some("~/src".into()), branch: None, address: None };
         assert_eq!(line(&all), Line::Progress { percent: Some(40), failed: false });
         let running = Doing { progress: None, ..all.clone() };
-        assert_eq!(line(&running), Line::Running("cargo build".into()));
+        assert_eq!(line(&running), Line::Running { command: "cargo build".into(), address: None });
         let ended = Doing { running: None, ..running.clone() };
         assert_eq!(line(&ended), Line::Ended { command: "make".into(), ok: false });
         assert_eq!(line(&Doing { ended: Some(("ls".into(), 0)), ..ended.clone() }), Line::Ended { command: "ls".into(), ok: true });
@@ -704,7 +730,15 @@ mod tests {
         use crate::git_branch::Head;
         assert_eq!(line(&Doing { branch: Some(Head::Branch("main".into())), ..idle.clone() }), Line::Branch { name: "main".into(), detached: false });
         assert_eq!(line(&Doing { branch: Some(Head::Detached("3c128fd".into())), ..idle.clone() }), Line::Branch { name: "3c128fd".into(), detached: true });
-        assert_eq!(line(&Doing { branch: Some(Head::Branch("main".into())), ..running.clone() }), Line::Running("cargo build".into()));
+        assert_eq!(line(&Doing { branch: Some(Head::Branch("main".into())), ..running.clone() }), Line::Running { command: "cargo build".into(), address: None });
+        // Where it listens: beside the command running, else in place of how
+        // the last ended, its branch and its folder; never over progress.
+        let at = crate::resources::Address { host: "localhost".into(), port: 5173, more: 0 };
+        let serving = Doing { address: Some(at.clone()), ..running.clone() };
+        assert_eq!(line(&serving), Line::Running { command: "cargo build".into(), address: Some(at.clone()) });
+        assert_eq!(line(&Doing { running: None, ..serving.clone() }), Line::Listening(at.clone()));
+        assert_eq!(line(&Doing { running: None, branch: Some(Head::Branch("main".into())), ..serving.clone() }), Line::Listening(at.clone()));
+        assert_eq!(line(&Doing { progress: Some((Some(40), false)), ..serving }), Line::Progress { percent: Some(40), failed: false });
         assert_eq!(line(&Doing::default()), Line::Nothing);
     }
 
@@ -749,29 +783,32 @@ mod tests {
     fn the_menus_hold_what_a_tab_or_a_group_can_do() {
         let (groups, _, one, two) = grouped();
         use MenuItem::*;
-        assert_eq!(tab_menu(2, Some(one), &groups).items, [Rename, MoveTo(two), MoveToNew, Ungroup, RestartTab, CloseTab]);
-        assert_eq!(tab_menu(1, None, &groups).items, [Rename, MoveTo(one), MoveTo(two), MoveToNew, RestartTab, CloseTab]);
+        assert_eq!(tab_menu(2, Some(one), &groups, false).items, [Rename, MoveTo(two), MoveToNew, Ungroup, RestartTab, CloseTab]);
+        assert_eq!(tab_menu(1, None, &groups, false).items, [Rename, MoveTo(one), MoveTo(two), MoveToNew, RestartTab, CloseTab]);
+        // A tab whose pane listens can open its address, after Rename.
+        assert_eq!(tab_menu(1, None, &groups, true).items, [Rename, OpenAddress, MoveTo(one), MoveTo(two), MoveToNew, RestartTab, CloseTab]);
         let menu = group_menu(one);
         assert_eq!(menu.items.len(), 4 + COLORS.len());
         assert_eq!((menu.items[1], *menu.items.last().unwrap()), (Color(0), CloseGroup));
         assert!(menu.items.contains(&Theme));
         crate::i18n::set_language("en", &[]);
         let themes = ["flow".to_string(), "green".to_string()];
-        assert_eq!(words(MoveTo(two), &groups, 1, &themes), "Move to Group 2");
-        assert_eq!(words(Color(4), &groups, 1, &themes), "Teal");
+        assert_eq!(words(MoveTo(two), &groups, 1, &themes, ""), "Move to Group 2");
+        assert_eq!(words(Color(4), &groups, 1, &themes, ""), "Teal");
         // A group's themes: Settings' first, then each, the keys on its own.
         let list = theme_menu(one, themes.len(), Some(1));
         assert_eq!((list.items, list.chosen), (vec![GroupTheme(None), GroupTheme(Some(0)), GroupTheme(Some(1))], 2));
         assert_eq!(theme_menu(one, themes.len(), None).chosen, 0);
         assert_eq!(theme_menu(one, themes.len(), Some(9)).chosen, 0, "one no longer listed");
-        assert_eq!(words(GroupTheme(Some(1)), &groups, 1, &themes), crate::looks::name("green"));
-        assert_eq!(words(GroupTheme(None), &groups, 1, &themes), crate::i18n::t("sidebar.theme_none"));
+        assert_eq!(words(GroupTheme(Some(1)), &groups, 1, &themes, ""), crate::looks::name("green"));
+        assert_eq!(words(GroupTheme(None), &groups, 1, &themes, ""), crate::i18n::t("sidebar.theme_none"));
         // Several picked: no Rename or Restart Tab, and their counts said.
         let many = picked_menu(1, 3, true, &groups);
         assert_eq!(many.items, [MoveToNew, MoveTo(one), MoveTo(two), Ungroup, CloseTab]);
-        assert_eq!(words(MoveTo(two), &groups, 3, &themes), "Move 3 Tabs to Group 2");
-        assert_eq!(words(MoveToNew, &groups, 3, &themes), "New Group of 3 Tabs");
-        assert_eq!(words(CloseTab, &groups, 3, &themes), "Close 3 Tabs");
+        assert_eq!(words(MoveTo(two), &groups, 3, &themes, ""), "Move 3 Tabs to Group 2");
+        assert_eq!(words(MoveToNew, &groups, 3, &themes, ""), "New Group of 3 Tabs");
+        assert_eq!(words(CloseTab, &groups, 3, &themes, ""), "Close 3 Tabs");
+        assert_eq!(words(OpenAddress, &groups, 1, &themes, "localhost:5173"), "Open localhost:5173");
         assert!(!picked_menu(1, 2, false, &groups).items.contains(&Ungroup), "none in a group");
     }
 

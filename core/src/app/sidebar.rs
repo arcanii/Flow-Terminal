@@ -80,7 +80,23 @@ impl App {
         let folder = st.cwd.as_deref().map(|f| tab_sidebar::folder_shown(f, home.as_deref()));
         // Its checkout's branch, where it's been read (`ask_branches`).
         let branch = st.cwd.as_deref().and_then(|f| self.branches.of(std::path::Path::new(f))).flatten().cloned();
-        Doing { progress, running, ended: st.ended.clone(), folder, branch }
+        Doing { progress, running, ended: st.ended.clone(), folder, branch, address: self.pane_address(pane) }
+    }
+
+    /// Where `pane`'s programs listen, as last read (`ask_usage`, while the
+    /// sidebar or a tab's card shows); none from a reading gone stale since.
+    fn pane_address(&self, pane: &Pane) -> Option<crate::resources::Address> {
+        let (reading, _) = self.resources.tabs.get(&pane.session.id)?;
+        if reading.at.elapsed() > ADDRESS_KEPT {
+            return None;
+        }
+        crate::resources::address(&reading.listening)
+    }
+
+    /// Where tab `i`'s pane in front listens, for its menu's Open.
+    fn tab_address(&self, i: usize) -> Option<crate::resources::Address> {
+        let tab = self.tabs.get(i)?;
+        self.pane_address(tab.panes.get(tab.focus)?)
     }
 
     /// Reads the git branch of each pane's folder not read since it last
@@ -435,7 +451,8 @@ impl App {
                 }
                 RowId::Tab(id) => {
                     let group = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.group);
-                    Some(tab_sidebar::tab_menu(id, group, &self.groups))
+                    let listens = self.tab_of(row).and_then(|i| self.tab_address(i)).is_some();
+                    Some(tab_sidebar::tab_menu(id, group, &self.groups, listens))
                 }
                 RowId::Pane(..) => None,
             };
@@ -447,7 +464,8 @@ impl App {
     /// now marked ✓ in its list of themes.
     fn menu_words(&self, m: &tab_sidebar::Menu, item: MenuItem) -> String {
         let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
-        let words = tab_sidebar::words(item, &self.groups, m.many, &themes);
+        let address = self.tab_of(m.row).and_then(|i| self.tab_address(i)).map(|a| a.shown()).unwrap_or_default();
+        let words = tab_sidebar::words(item, &self.groups, m.many, &themes, &address);
         let worn = match (item, m.row) {
             (MenuItem::GroupTheme(k), RowId::Group(g)) => self.groups.get(g).map(|g| g.theme.as_deref()) == Some(k.and_then(|k| themes.get(k).map(String::as_str))),
             _ => false,
@@ -464,7 +482,8 @@ impl App {
     pub(super) fn pill_menu(&mut self, i: usize) {
         let Some(tab) = self.tabs.get(i) else { return };
         self.tab_picker = None;
-        self.sidebar.menu = Some(tab_sidebar::Menu { pill: true, ..tab_sidebar::tab_menu(tab.id, tab.group, &self.groups) });
+        let listens = self.tab_address(i).is_some();
+        self.sidebar.menu = Some(tab_sidebar::Menu { pill: true, ..tab_sidebar::tab_menu(tab.id, tab.group, &self.groups, listens) });
         self.request_redraw();
     }
 
@@ -563,6 +582,12 @@ impl App {
                 }
             }
             (MenuItem::Ungroup, _, Some(i)) => self.ungroup_tab_at(i),
+            // Where its pane in front listens, in the browser.
+            (MenuItem::OpenAddress, _, Some(i)) => {
+                if let Some(address) = self.tab_address(i) {
+                    self.open_url(&address.url());
+                }
+            }
             (MenuItem::RestartTab, _, Some(i)) => {
                 self.select_tab(i);
                 self.restart_tab_by_key();
@@ -1070,7 +1095,9 @@ impl App {
         match line {
             Line::Progress { percent: Some(p), .. } => tf("sidebar.progress", &[("percent", p)]),
             Line::Progress { percent: None, .. } => String::new(),
-            Line::Running(command) => tf("sidebar.running", &[("command", command)]),
+            Line::Running { command, address: None } => tf("sidebar.running", &[("command", command)]),
+            Line::Running { command, address: Some(a) } => tf("sidebar.running_at", &[("command", command), ("address", &tab_sidebar::address_words(a))]),
+            Line::Listening(a) => tf("sidebar.listening", &[("address", &tab_sidebar::address_words(a))]),
             Line::Ended { command, ok: true } => tf("sidebar.ended_ok", &[("command", command)]),
             Line::Ended { command, ok: false } => tf("sidebar.ended_failed", &[("command", command)]),
             Line::Branch { name, detached: false } => tf("sidebar.on_branch", &[("branch", name)]),
@@ -1201,8 +1228,9 @@ impl App {
 
     /// For snapshots: the sidebar out over the split tab, folded open to its
     /// panes, and the tabs `show_sidebar_open` opened, made up as a group
-    /// of a server running and its tests' checkout on a branch (made up
-    /// too: a snapshot reads no folder's), and a folded group of two;
+    /// of a server running, with its address, and its tests' checkout on a
+    /// branch (made up too: a snapshot reads no folder's nor port), and a
+    /// folded group of two;
     /// written as `tab-sidebar.png`, then pinned beside the split tab as
     /// `tab-sidebar-pinned.png`, then everything as it was.
     pub(super) fn show_sidebar(&mut self, (path, pinned): (&std::path::Path, &std::path::Path), first: usize, el: &ActiveEventLoop) {
@@ -1229,6 +1257,11 @@ impl App {
             st.at_prompt = running.is_none();
             st.ended = None;
         }
+        // The server's address, made up as the rest: a snapshot reads no
+        // program's ports.
+        let server = self.tabs[first].panes[0].session.id;
+        let listening = vec![crate::resources::Listening { pid: 0, ip: std::net::Ipv4Addr::LOCALHOST.into(), port: 5173 }];
+        self.resources.tabs.insert(server, (crate::resources::Reading { at: Instant::now(), processes: Vec::new(), listening }, None));
         self.groups.settle(&mut self.tabs);
         // The split tab's first pane in front, in Flow's own look.
         let focus = self.tabs[front].focus;

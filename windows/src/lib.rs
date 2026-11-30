@@ -79,6 +79,10 @@ impl Platform for Windows {
         processes::processes(root)
     }
 
+    fn listening(&self, pids: &[u32]) -> Vec<flow_core::resources::Listening> {
+        processes::listening(pids)
+    }
+
     fn machine_id(&self) -> Option<String> {
         identity::machine_id()
     }

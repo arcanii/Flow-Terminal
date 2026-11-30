@@ -150,6 +150,14 @@ pub trait Platform: Sync {
         Vec::new()
     }
 
+    /// The TCP sockets in the listening state that processes `pids` hold
+    /// (a pane's programs, as `processes` found them), for the address on
+    /// its line in the tab sidebar: read with them while the sidebar is
+    /// out. Empty where the OS can't say.
+    fn listening(&self, _pids: &[u32]) -> Vec<crate::resources::Listening> {
+        Vec::new()
+    }
+
     /// The primary selection: on Linux, the text last selected anywhere,
     /// which a middle click pastes. None where the OS has no such thing.
     fn primary_selection(&self) -> Option<String> {

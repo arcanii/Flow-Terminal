@@ -119,12 +119,23 @@ group's under its header (its color, its name and how many tabs it holds),
 and under each tab's name a line saying what it's doing, the first of:
 
 1. a program's progress, as a thin bar and its share;
-2. the command running, after a dot;
-3. how the last command ended, ✓ or ✗ with the command, until the next
+2. the command running, after a dot, and where it listens if it's a
+   server (`npm run dev · localhost:5173`);
+3. where its programs listen, with no command running (a server started
+   in the background);
+4. how the last command ended, ✓ or ✗ with the command, until the next
    one starts;
-4. in a git checkout, the branch it's on (a commit's short id where it's
+5. in a git checkout, the branch it's on (a commit's short id where it's
    on none), after a branch's mark; else its folder, `~` for your home
    folder, cut from its start where it's long.
+
+Where a program in a tab (its shell, or anything under it) listens on a
+TCP port, the line says where: `localhost` for a port on the loopback
+address or on every interface, else the address it's bound to, the
+lowest port first and how many more after it (`localhost:3000 +1`). The
+tab's menu then has **Open localhost:3000**, which opens it in your
+browser. The ports are read about once a second while the sidebar is out
+(or a tab's card shows), and never otherwise.
 
 The branch is read from the checkout's own files (its `.git`, a
 worktree's or a submodule's `gitdir:`, and `HEAD`), never by running
@@ -161,8 +172,8 @@ puts it away. Every other key of Flow's still works.
 A click on a group's header folds it shut or open. Under the pointer,
 and on the row the keys are on, a row shows its **…**, which opens its
 menu (a right click does too), and its **×**, which closes its tab or its
-group. A tab's menu holds **Rename**, **Move to** each other group and to
-a new one, **Remove from Group**, **Restart Tab** and **Close**; a group's
+group. A tab's menu holds **Rename**, **Open** where a server in it listens,
+**Move to** each other group and to a new one, **Remove from Group**, **Restart Tab** and **Close**; a group's
 **Rename**, its eight colors, **Theme…** (the themes the new-tab picker
 lists, Settings' theme first, the one it wears ticked), **Ungroup** (its
 tabs stay where they are) and **Close Group**. A double click on a tab's or a group's name names it

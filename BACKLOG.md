@@ -1776,9 +1776,14 @@ In the picture of another app's sidebar the tab sidebar was asked for
 with (2026-11-27), a tab running a server showed its address
 (`localhost:8765`) on its line. The design left it out
 (`docs/design/tab-groups.md`'s Left out), since it needs the ports a
-tab's programs listen on, which Flow doesn't read; backlogged on its own
-on 2026-11-28, once every step of the sidebar was built. Nothing is
-started.
+tab's programs listen on, which Flow didn't read; backlogged on its own
+on 2026-11-28, once every step of the sidebar was built. **Built** on
+2026-11-30 for 0.1.50 as `docs/design/tab-address.md` decided: after the
+command running, or alone ahead of how the last ended; the lowest port
+and how many more; `localhost` for loopback and every interface; a tab's
+menu's Open; not on the tab card yet. Windows' reader was written on the
+Mac and waits for Windows' release to build and try it. What follows is
+the entry as it was backlogged.
 
 - **What it'd do:** where a program in a tab (its shell or anything
   under it) listens on a TCP port, the tab's line in the sidebar says

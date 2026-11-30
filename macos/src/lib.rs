@@ -106,6 +106,10 @@ impl Platform for MacOs {
         processes::processes(root)
     }
 
+    fn listening(&self, pids: &[u32]) -> Vec<flow_core::resources::Listening> {
+        processes::listening(pids)
+    }
+
     fn mcp_listen(&self, handler: flow_core::mcp::bridge::Handler) -> Result<Box<dyn flow_core::mcp::bridge::Listening>, String> {
         mcp::listen(handler)
     }

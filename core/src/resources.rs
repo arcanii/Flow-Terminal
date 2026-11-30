@@ -3,10 +3,13 @@
 //! reads, `Platform::processes`), and Flow's own for it (its scrollback, its
 //! pictures, and what they hold on the GPU). CPU is a share of one core, from
 //! two readings of each program's time on the CPU about a second apart.
-//! Linux's `/proc` is read here, so it's tested on any OS.
+//! Also the TCP ports they listen on, for the address on a pane's line in
+//! the tab sidebar (`Platform::listening`, `address`). Linux's `/proc` is
+//! read here, so it's tested on any OS.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -22,11 +25,135 @@ pub struct Process {
     pub cpu: Duration,
 }
 
-/// A tab's programs, or Flow's own process, read once.
+/// A tab's programs, or Flow's own process, read once, and the TCP ports
+/// they listen on, where they were asked for (while the tab sidebar shows).
 #[derive(Debug, Clone)]
 pub struct Reading {
     pub at: Instant,
     pub processes: Vec<Process>,
+    pub listening: Vec<Listening>,
+}
+
+/// A TCP socket a process listens on, as the OS tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listening {
+    pub pid: u32,
+    pub ip: IpAddr,
+    pub port: u16,
+}
+
+/// Where a pane's programs listen, as its line in the tab sidebar says it:
+/// the lowest port, and how many more there are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address {
+    /// `localhost` for the loopback addresses and every interface, else
+    /// the address the port is bound to (IPv6 in brackets).
+    pub host: String,
+    pub port: u16,
+    /// How many other ports they listen on.
+    pub more: usize,
+}
+
+impl Address {
+    /// `localhost:5173`, the words for how many more aside.
+    pub fn shown(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// What opens it in the browser.
+    pub fn url(&self) -> String {
+        format!("http://{}:{}/", self.host, self.port)
+    }
+}
+
+/// Where `listening` says a pane's programs can be reached, as its line
+/// says it: each port once (bound on IPv4 and IPv6 alike, or to several
+/// addresses), `localhost` where any of its addresses is a loopback one or
+/// every interface, the lowest port first. None where nothing listens.
+pub fn address(listening: &[Listening]) -> Option<Address> {
+    let host = |ip: IpAddr| {
+        let ip = ip.to_canonical();
+        if ip.is_loopback() || ip.is_unspecified() {
+            None
+        } else {
+            Some(match ip {
+                IpAddr::V4(a) => a.to_string(),
+                IpAddr::V6(a) => format!("[{a}]"),
+            })
+        }
+    };
+    // Each port's host: none (localhost) wins over an address.
+    let mut ports: BTreeMap<u16, Option<String>> = BTreeMap::new();
+    for l in listening {
+        let h = host(l.ip);
+        ports.entry(l.port).and_modify(|was| if h.is_none() { *was = None }).or_insert(h);
+    }
+    let (&port, host) = ports.iter().next()?;
+    Some(Address { host: host.clone().unwrap_or_else(|| "localhost".to_string()), port, more: ports.len() - 1 })
+}
+
+/// Linux's: the TCP sockets `pids` listen on, from `proc` (`/proc`): each
+/// process's descriptors that are sockets (`fd/<n>` a link to
+/// `socket:[<inode>]`), matched to the rows of `net/tcp` and `net/tcp6` in
+/// the listening state. A process that can't be read (another user's) is
+/// passed over.
+pub fn linux_listening(proc: &Path, pids: &[u32]) -> Vec<Listening> {
+    let mut by_inode: HashMap<u64, (IpAddr, u16)> = HashMap::new();
+    for (file, v6) in [("net/tcp", false), ("net/tcp6", true)] {
+        if let Ok(text) = fs::read_to_string(proc.join(file)) {
+            by_inode.extend(linux_tcp_listeners(&text, v6).into_iter().map(|(inode, ip, port)| (inode, (ip, port))));
+        }
+    }
+    if by_inode.is_empty() {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for &pid in pids {
+        let Ok(fds) = fs::read_dir(proc.join(pid.to_string()).join("fd")) else { continue };
+        for fd in fds.flatten() {
+            let Some(inode) = fs::read_link(fd.path()).ok().and_then(|t| socket_inode(&t.to_string_lossy())) else { continue };
+            if let Some(&(ip, port)) = by_inode.get(&inode) {
+                found.push(Listening { pid, ip, port });
+            }
+        }
+    }
+    found
+}
+
+/// A descriptor's link, `socket:[12345]`: its inode.
+fn socket_inode(link: &str) -> Option<u64> {
+    link.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+}
+
+/// The rows of `/proc/net/tcp` (or `tcp6`, `v6`) in the listening state
+/// (`0A`): each one's inode, address and port. The kernel writes an
+/// address as hex 32-bit words, each as the machine holds it (so a
+/// little-endian one writes 127.0.0.1 as `0100007F`), and the port as hex
+/// in the usual order.
+fn linux_tcp_listeners(text: &str, v6: bool) -> Vec<(u64, IpAddr, u16)> {
+    let word = |hex: &str| u32::from_str_radix(hex, 16).ok().map(u32::to_ne_bytes);
+    text.lines()
+        .skip(1)
+        .filter_map(|row| {
+            let fields: Vec<&str> = row.split_whitespace().collect();
+            if fields.get(3) != Some(&"0A") {
+                return None;
+            }
+            let (addr, port) = fields.get(1)?.split_once(':')?;
+            let ip = match (v6, addr.len()) {
+                (false, 8) => IpAddr::V4(Ipv4Addr::from(word(addr)?)),
+                (true, 32) => {
+                    let mut bytes = [0u8; 16];
+                    for k in 0..4 {
+                        bytes[k * 4..k * 4 + 4].copy_from_slice(&word(addr.get(k * 8..k * 8 + 8)?)?);
+                    }
+                    IpAddr::V6(Ipv6Addr::from(bytes))
+                }
+                _ => return None,
+            };
+            Some((fields.get(9)?.parse().ok()?, ip, u16::from_str_radix(port, 16).ok()?))
+        })
+        .collect()
 }
 
 /// What a tab's programs use, from two readings.
@@ -127,6 +254,12 @@ pub fn linux_live(root: u32) -> Vec<Process> {
     linux(Path::new("/proc"), root, page.max(1) as u64, ticks.max(1) as u64)
 }
 
+/// This Linux's: what `pids` listen on, from `/proc`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn linux_listening_live(pids: &[u32]) -> Vec<Listening> {
+    linux_listening(Path::new("/proc"), pids)
+}
+
 /// Bytes as people read them: "812 KB", "142 MB", "1.4 GB".
 pub fn bytes(n: u64) -> String {
     const K: f64 = 1024.0;
@@ -164,9 +297,9 @@ mod tests {
     #[test]
     fn cpu_is_what_each_program_did_since_the_last_reading() {
         let t0 = Instant::now();
-        let before = Reading { at: t0, processes: vec![p(41, 1, "zsh", 3 << 20, 100), p(50, 41, "vim", 7 << 20, 1000)] };
+        let before = Reading { at: t0, processes: vec![p(41, 1, "zsh", 3 << 20, 100), p(50, 41, "vim", 7 << 20, 1000)], listening: Vec::new() };
         // A second on: vim worked half of it, a new rg counts from now.
-        let now = Reading { at: t0 + Duration::from_secs(1), processes: vec![p(41, 1, "zsh", 3 << 20, 100), p(50, 41, "vim", 8 << 20, 1500), p(51, 50, "rg", 1 << 20, 900)] };
+        let now = Reading { at: t0 + Duration::from_secs(1), processes: vec![p(41, 1, "zsh", 3 << 20, 100), p(50, 41, "vim", 8 << 20, 1500), p(51, 50, "rg", 1 << 20, 900)], listening: Vec::new() };
         let use_ = programs(Some(&before), &now, 41);
         assert_eq!((use_.count, use_.memory), (3, 12 << 20));
         assert!((use_.cpu - 0.5).abs() < 0.01, "{}", use_.cpu);
@@ -175,7 +308,7 @@ mod tests {
         let first = programs(None, &now, 41);
         assert_eq!((first.cpu, first.busiest.as_deref()), (0.0, Some("vim")));
         // The shell alone names none.
-        let alone = Reading { at: t0, processes: vec![p(41, 1, "zsh", 3, 0)] };
+        let alone = Reading { at: t0, processes: vec![p(41, 1, "zsh", 3, 0)], listening: Vec::new() };
         assert_eq!(programs(None, &alone, 41).busiest, None);
     }
 
@@ -199,6 +332,58 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].name.as_str(), found[0].memory, found[0].cpu), ("bash", 1000 * 4096, Duration::from_millis(500)));
         assert_eq!((found[1].name.as_str(), found[1].parent, found[1].cpu), ("my (odd) prog", 41, Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn a_panes_address_is_its_lowest_port_by_the_name_people_reach_it_by() {
+        let l = |ip: &str, port: u16| Listening { pid: 7, ip: ip.parse().unwrap(), port };
+        assert_eq!(address(&[]), None);
+        let a = address(&[l("127.0.0.1", 5173)]).unwrap();
+        assert_eq!((a.shown(), a.more, a.url()), ("localhost:5173".to_string(), 0, "http://localhost:5173/".to_string()));
+        // Every interface, IPv6's loopback and a mapped IPv4 one are reached
+        // as localhost.
+        for ip in ["0.0.0.0", "::", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(address(&[l(ip, 80)]).unwrap().host, "localhost", "{ip}");
+        }
+        // Another address is itself, IPv6's in brackets.
+        assert_eq!(address(&[l("192.168.1.20", 8080)]).unwrap().shown(), "192.168.1.20:8080");
+        assert_eq!(address(&[l("fe80::1", 8080)]).unwrap().shown(), "[fe80::1]:8080");
+        // A port on both families, or on an address and every interface,
+        // counts once, as localhost; the lowest first, the rest counted.
+        let a = address(&[l("::1", 5173), l("127.0.0.1", 5173), l("192.168.1.20", 3000), l("0.0.0.0", 3000), l("127.0.0.1", 24678)]).unwrap();
+        assert_eq!((a.shown(), a.more), ("localhost:3000".to_string(), 2));
+    }
+
+    /// As a little-endian machine's kernel writes the addresses.
+    #[cfg(all(unix, target_endian = "little"))]
+    #[test]
+    fn linuxs_listening_sockets_are_matched_to_each_process_by_inode() {
+        let dir = std::env::temp_dir().join(format!("flow-proc-net-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("net")).unwrap();
+        let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        let row = |sl: u32, local: &str, remote: &str, st: &str, inode: u64| format!("{sl:4}: {local} {remote} {st} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0000000000000000 100 0 0 10 0\n");
+        // 127.0.0.1:5173 and 0.0.0.0:3000 listening, a connection to 5173
+        // (state 01), and another process's 8080.
+        let tcp = [row(0, "0100007F:1435", "00000000:0000", "0A", 111), row(1, "00000000:0BB8", "00000000:0000", "0A", 112), row(2, "0100007F:1435", "0100007F:D4F2", "01", 113), row(3, "0100007F:1F90", "00000000:0000", "0A", 114)];
+        fs::write(dir.join("net/tcp"), format!("{header}{}", tcp.concat())).unwrap();
+        // [::1]:5173.
+        fs::write(dir.join("net/tcp6"), format!("{header}{}", row(0, "00000000000000000000000001000000:1435", "00000000000000000000000000000000:0000", "0A", 115))).unwrap();
+        let fd = |pid: u32, n: u32, target: &str| {
+            fs::create_dir_all(dir.join(format!("{pid}/fd"))).unwrap();
+            std::os::unix::fs::symlink(target, dir.join(format!("{pid}/fd/{n}"))).unwrap();
+        };
+        fd(41, 0, "/dev/pts/3");
+        fd(50, 3, "socket:[111]");
+        fd(50, 4, "socket:[113]");
+        fd(50, 5, "socket:[115]");
+        fd(51, 7, "socket:[112]");
+        fd(90, 3, "socket:[114]");
+        let mut found = linux_listening(&dir, &[41, 50, 51]);
+        let _ = fs::remove_dir_all(&dir);
+        found.sort_by_key(|l| (l.pid, l.port, l.ip.is_ipv6()));
+        let at = |pid: u32, ip: &str, port: u16| Listening { pid, ip: ip.parse().unwrap(), port };
+        assert_eq!(found, [at(50, "127.0.0.1", 5173), at(50, "::1", 5173), at(51, "0.0.0.0", 3000)]);
     }
 
     #[test]
