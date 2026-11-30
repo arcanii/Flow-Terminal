@@ -662,7 +662,13 @@ proxy.
   they are, in each provider's own result blocks (but `fold_results`'
   text). Agent tests run against
   `mock_api` in `ai/mod.rs`, a local server with canned SSE, for every
-  provider; the ignored tests send each real API a bad key. The panel's
+  provider; the ignored tests send each real API a bad key. The panel
+  takes `window.panel_height` percent of the window's height
+  (`ui::Around::panel_height`, 42 at first, `ui::PANEL_HEIGHT`, within
+  its least and most, `panel_bounds`), which Settings' Assistant's panel
+  (under General) and a drag of its top edge change (`Hit::PanelEdge`, the
+  pure `ui::panel_height_at`, `App::drag_panel_edge`, `panel_edge_let_go`,
+  a double click putting it back; `docs/design/panel-height.md`). The panel's
   replies are laid out by `text::layout_markdown`, which also finds their
   fenced blocks (`text::Block`), and their lines that are nothing but one
   span of code (`Block::inline`, a list item's after its bullet). A fenced

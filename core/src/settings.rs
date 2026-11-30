@@ -69,6 +69,9 @@ pub enum SettingId {
     /// How wide the tab sidebar is, while it's pinned
     /// (`window.tab_sidebar_width`).
     TabSidebarWidth,
+    /// How much of the window's height the assistant's panel takes
+    /// (`window.panel_height`).
+    PanelHeight,
     /// The key taken system-wide that brings Flow's window forward and
     /// puts it away (`window.hotkey`).
     Hotkey,
@@ -1263,6 +1266,9 @@ pub const OPACITY: (f32, f32, f32) = (0.2, 1.0, 0.05);
 pub const FONT_SIZE: (f32, f32, f32) = (8.0, 40.0, 1.0);
 /// The tab sidebar's width, in points (`window.tab_sidebar_width`).
 pub const TAB_SIDEBAR_WIDTH: (f32, f32, f32) = (160.0, 600.0, 10.0);
+/// The assistant's panel's height, in percent of the window's
+/// (`window.panel_height`), which dragging its top edge changes too.
+pub const PANEL_HEIGHT: (f32, f32, f32) = (20.0, 80.0, 1.0);
 pub const GLOW: (f32, f32, f32) = (0.0, 2.0, 0.1);
 pub const CRT: (f32, f32, f32) = (0.0, 1.0, 0.05);
 pub const SCANLINES: (f32, f32, f32) = (0.0, 1.0, 0.05);
@@ -1445,6 +1451,7 @@ pub fn takes(cfg: &Config, key: &str) -> Option<serde_json::Value> {
         "window.drop_down_height" => one_of(&crate::hotkey::HEIGHTS),
         "window.tab_sidebar" => one_of(&crate::tab_sidebar::MODES),
         "window.tab_sidebar_width" => range(TAB_SIDEBAR_WIDTH),
+        "window.panel_height" => range(PANEL_HEIGHT),
         "ui.notify_after" => json!({ "one_of": crate::notify::AFTER }),
         "window.refresh_rate" => {
             // The last 0 is vsync off, so the 0s aren't side by side.
@@ -2013,6 +2020,7 @@ pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profil
     ];
     general.push(on_top_row(cfg, no_on_top));
     general.extend(tab_sidebar_rows(cfg));
+    general.push(panel_height_row(cfg));
     general.extend(hotkey_rows(cfg, hotkey_failed, hotkey_pressing, no_hotkey));
     let mut look = vec![
         row(SettingId::Theme, "theme", words("theme", "hint"), {
@@ -2268,6 +2276,7 @@ pub fn config_key(id: SettingId) -> Option<String> {
         OnTop => "window.on_top",
         TabSidebar => "window.tab_sidebar",
         TabSidebarWidth => "window.tab_sidebar_width",
+        PanelHeight => "window.panel_height",
         Hotkey => "window.hotkey",
         DropDown => "window.drop_down",
         DropDownHeight => "window.drop_down_height",
@@ -2713,6 +2722,14 @@ fn tab_sidebar_rows(cfg: &Config) -> Vec<Entry> {
         rows.push(row(SettingId::TabSidebarWidth, "tab_sidebar_width", words("tab_sidebar_width", "hint"), slider(TAB_SIDEBAR_WIDTH, width, text)));
     }
     rows
+}
+
+/// The assistant's panel's height, as a share of the window, which
+/// dragging its top edge changes too.
+fn panel_height_row(cfg: &Config) -> Entry {
+    let height = cfg.window.panel_height;
+    let text = tf("settings.panel_height.value", &[("n", &height.round())]);
+    row(SettingId::PanelHeight, "panel_height", words("panel_height", "hint"), slider(PANEL_HEIGHT, height, text))
 }
 
 /// Hotkey, and while one is set, Drop down: whether it drops the window

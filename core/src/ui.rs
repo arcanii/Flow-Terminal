@@ -42,6 +42,9 @@ const PANEL_TINT: [u8; 3] = [0x0D, 0x13, 0x22];
 /// Height of the title bar in points. On macOS the traffic lights are
 /// centered in it.
 pub const TITLE_HEIGHT: f32 = 40.0;
+/// How much of the window's height the assistant's panel takes at first,
+/// in percent (`window.panel_height`), which dragging its top edge changes.
+pub const PANEL_HEIGHT: f32 = 42.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Rect {
@@ -86,6 +89,9 @@ pub enum Hit {
     SidebarPin,
     /// Its right edge, which a drag makes wider or narrower.
     SidebarEdge,
+    /// The assistant's panel's top edge, which a drag makes taller or
+    /// shorter, and a double click puts back.
+    PanelEdge,
     /// The + after the tabs: a tab at once, the default shell in Settings'
     /// theme.
     NewTab,
@@ -477,19 +483,47 @@ impl Frame {
 /// assistant's panel at its foot (`panel`), a wide margin round it, as on an
 /// 8-bit home computer's screen (`border`, an old machine's look,
 /// `looks.rs`), and the tab sidebar pinned at its left (`left`, the room it
-/// takes, in pixels).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+/// takes, in pixels). The panel takes `panel_height` percent of the
+/// window's height, within its least and most.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Around {
     pub panel: bool,
     pub border: bool,
     pub left: f32,
+    pub panel_height: f32,
+}
+
+impl Default for Around {
+    fn default() -> Self {
+        Around { panel: false, border: false, left: 0.0, panel_height: PANEL_HEIGHT }
+    }
 }
 
 impl Around {
     #[cfg(test)]
     pub fn new(panel: bool, border: bool) -> Self {
-        Around { panel, border, left: 0.0 }
+        Around { panel, border, ..Around::default() }
     }
+}
+
+/// The assistant's panel's least and most height, in pixels, in a window
+/// `height` tall: at least 190 points, and at most what leaves the
+/// terminal 140, which in a short window is less than the least.
+fn panel_bounds(height: f32, scale: f32) -> (f32, f32) {
+    let most = (height - TITLE_HEIGHT * scale - 140.0 * scale).max(120.0 * scale);
+    ((190.0 * scale).min(most), most)
+}
+
+/// The share of the window, in percent, that puts the assistant's panel's
+/// top edge at window y `y`, its foot staying where `layout` has it: held
+/// to the panel's least and most, then to Settings' range, a whole
+/// percent. None where `layout` has no panel.
+pub fn panel_height_at(layout: &Layout, y: f32) -> Option<f32> {
+    let p = layout.panel?;
+    let (least, most) = panel_bounds(layout.height, layout.scale);
+    let h = (p.y + p.h - y).clamp(least, most);
+    let (lo, hi, _) = crate::settings::PANEL_HEIGHT;
+    Some((h / layout.height * 100.0).clamp(lo, hi).round())
 }
 
 impl Layout {
@@ -506,10 +540,9 @@ impl Layout {
         let title = Rect::new(0.0, 0.0, width, title_h);
         let top = title_h + if border { (height * 0.06).max(2.0 * s) } else { 2.0 * s };
         let panel = panel_open.then(|| {
-            // At most what leaves the terminal room, which in a short window
-            // is less than the panel's least.
-            let most = (height - title_h - 140.0 * s).max(120.0 * s);
-            let h = (height * 0.42).clamp((190.0 * s).min(most), most);
+            let (least, most) = panel_bounds(height, s);
+            let share = if around.panel_height.is_finite() { around.panel_height } else { PANEL_HEIGHT };
+            let h = (height * share / 100.0).clamp(least, most);
             Rect::new(left + pad * 0.7, height - h - pad * 0.7, inner - pad * 1.4, h)
         });
         let bottom = match panel {
@@ -1443,6 +1476,9 @@ pub fn draw(c: &mut Canvas<'_>, v: &View<'_>) -> Drawn {
     }
     if let Some(panel) = v.layout.panel {
         caret = draw_panel(c, v, panel, &mut hits).or(caret);
+        // Its top edge, which a drag makes taller or shorter: after the
+        // panel's own hits, so it wins over the header's there alone.
+        hits.push((panel_edge(panel, v.layout.scale), Hit::PanelEdge));
     }
     // A tab's name being typed has the keys, whatever else has a caret.
     if naming.is_some() {
@@ -3315,6 +3351,13 @@ pub fn steps_spoken(steps: &[(String, StepStatus)]) -> Option<String> {
 
 /// The assistant's panel: its conversation and input. Returns the input's
 /// caret while the panel takes the keys.
+/// The strip along the assistant's panel's top edge that takes a drag:
+/// from 5 points above it to 4 below, inside its rounded corners. The
+/// header's words start 10 points down, and its Stop button 8.
+fn panel_edge(p: Rect, s: f32) -> Rect {
+    Rect::new(p.x + 14.0 * s, p.y - 5.0 * s, p.w - 28.0 * s, 9.0 * s)
+}
+
 fn draw_panel(c: &mut Canvas<'_>, v: &View<'_>, p: Rect, hits: &mut Vec<(Rect, Hit)>) -> Option<Rect> {
     let s = v.layout.scale;
     let ai = v.ai;
@@ -6416,6 +6459,44 @@ mod steps_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_takes_its_share_of_the_window_within_its_least_and_most() {
+        let cell = (10.0, 20.0);
+        let at = |height: f32, share: f32| Layout::compute(1200.0, height, 1.0, cell, Around { panel_height: share, ..Around::new(true, false) }).panel.unwrap().h;
+        // At first, 42%, as it always was.
+        assert_eq!(Layout::compute(1200.0, 1000.0, 1.0, cell, Around::new(true, false)).panel.unwrap().h, 420.0);
+        assert_eq!(at(1000.0, 20.0), 200.0);
+        assert_eq!(at(1000.0, 80.0), 800.0);
+        // The terminal keeps 140 points under the title bar's 40.
+        assert_eq!(at(1000.0, 90.0), 820.0);
+        assert_eq!(at(500.0, 80.0), 320.0);
+        // And the panel its 190.
+        assert_eq!(at(600.0, 20.0), 190.0);
+        // A share that isn't a number is the first one.
+        assert_eq!(at(1000.0, f32::NAN), 420.0);
+    }
+
+    #[test]
+    fn the_panels_top_edge_dragged_gives_its_share_of_the_window_its_foot_staying_put() {
+        let cell = (10.0, 20.0);
+        let with = |share: f32| Layout::compute(1200.0, 1000.0, 1.0, cell, Around { panel_height: share, ..Around::new(true, false) });
+        let l = with(42.0);
+        let p = l.panel.unwrap();
+        assert_eq!(panel_height_at(&l, p.y), Some(42.0));
+        assert_eq!(panel_height_at(&l, p.y - 100.0), Some(52.0));
+        assert_eq!(panel_height_at(&l, p.y + 100.0), Some(32.0));
+        // Far past either end, Settings' range's.
+        assert_eq!(panel_height_at(&l, 0.0), Some(80.0));
+        assert_eq!(panel_height_at(&l, 2000.0), Some(20.0));
+        // Laid out at that share, the edge is where it was dragged to, and
+        // the foot where it was.
+        let taller = with(52.0).panel.unwrap();
+        assert!((taller.y - (p.y - 100.0)).abs() < 0.5, "{} {}", taller.y, p.y);
+        assert_eq!(taller.y + taller.h, p.y + p.h);
+        // No panel, no share.
+        assert_eq!(panel_height_at(&Layout::compute(1200.0, 1000.0, 1.0, cell, Around::default()), 500.0), None);
+    }
 
     #[test]
     fn a_pinned_sidebars_room_moves_the_terminal_and_the_panel_right_the_title_bar_staying_whole() {

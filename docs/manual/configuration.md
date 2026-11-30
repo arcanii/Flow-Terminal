@@ -129,6 +129,10 @@ Notable settings:
     beside it, the terminal narrowed for it; `window.tab_sidebar_width`
     (points, 160 to 600, default 260, at most a third of the window): how
     wide it is, which dragging its edge changes
+  - `window.panel_height` (percent, 20 to 80, default 42): how much of the
+    window's height the assistant's panel takes, at least 190 points and
+    always leaving the terminal 140; dragging the panel's top edge changes
+    it, and a double click there puts it back
   - `ui.notify_after` (seconds, default 30; 0 is off): a command that ran
     this long and finishes while Flow isn't in front tells you so through
     the system ([The glass reacts](liquid-styles.md#the-glass-reacts))

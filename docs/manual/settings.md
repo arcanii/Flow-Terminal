@@ -86,6 +86,11 @@ is, 160 to 600 points and at most a third of the window; dragging the
 sidebar's right edge changes it too. A window too narrow to leave the
 terminal 20 columns beside it has it pop out instead, until it's wider.
 
+**Assistant's panel**, under them, says how much of the window's height the
+[assistant's panel](assistant.md) takes when it's open, 20% to 80% (42% at
+first); dragging the panel's top edge changes it too, and a double click
+there puts it back.
+
 **Hotkey**, under it, takes a key for the whole system that brings Flow
 forward from any app and puts it away again while it's in front: `` ⌃` ``,
 `⌥Space`, `F12` or `⌃Space` (`` Ctrl+` ``, `Alt+Space`, `F12` or `Ctrl+Space`

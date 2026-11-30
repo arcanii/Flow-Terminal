@@ -828,6 +828,9 @@ pub struct WindowConfig {
     /// How wide the tab sidebar is, in points (at most a third of the
     /// window), which dragging its edge changes.
     pub tab_sidebar_width: f32,
+    /// How much of the window's height the assistant's panel takes, in
+    /// percent (20 to 80), which dragging its top edge changes.
+    pub panel_height: f32,
 }
 
 impl Default for Config {
@@ -1046,6 +1049,7 @@ impl Default for WindowConfig {
             on_top: false,
             tab_sidebar: crate::tab_sidebar::POPS_OUT.into(),
             tab_sidebar_width: crate::tab_sidebar::WIDTH,
+            panel_height: crate::ui::PANEL_HEIGHT,
         }
     }
 }

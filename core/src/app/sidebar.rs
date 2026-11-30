@@ -284,7 +284,7 @@ impl App {
     /// What the terminal shares the window with: the panel where it's open,
     /// a border where the look has one, and the sidebar where it's pinned.
     pub(super) fn around(&self, border: bool) -> ui::Around {
-        ui::Around { panel: self.ai.open, border, left: self.sidebar_room() }
+        ui::Around { panel: self.ai.open, border, left: self.sidebar_room(), panel_height: self.config.window.panel_height }
     }
 
     /// Whether it's still sliding out, which keeps frames coming.

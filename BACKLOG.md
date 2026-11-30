@@ -1114,9 +1114,14 @@ it](docs/manual/keys.md)). Still to do:
 
 Asked for on 2026-11-30: grab the top of the assistant's panel, where its
 header says ✦ Flow AI, and drag it up to make the panel taller, or down to
-make it shorter. Today the panel always takes 42% of the window's height
-(`Layout::compute`'s `height * 0.42`), at least 190 points and at most
-what leaves the terminal 140, and nothing changes it. Nothing is started.
+make it shorter. Until then the panel always took 42% of the window's
+height (`Layout::compute`'s `height * 0.42`), at least 190 points and at
+most what leaves the terminal 140, and nothing changed it. **Built** on
+2026-11-30 as `docs/design/panel-height.md` says: `window.panel_height`
+(a share, 20% to 80%, 42 at first), Settings' Assistant's panel under
+General, a drag of the top edge and a double click putting it back; no keys
+or splitter for readers, whom Settings' slider serves. What follows is the
+entry as it was backlogged.
 
 - **What it'd do:** over the panel's top edge the pointer becomes a
   resize cursor (↕). A press there and a drag move the edge: the panel

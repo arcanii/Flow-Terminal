@@ -723,6 +723,8 @@ pub struct App {
     /// The line between two panes being dragged: the way to its split in
     /// the tab in front, and the room it moves in.
     dragging_divider: Option<(Vec<bool>, ui::Rect)>,
+    /// The assistant's panel's top edge being dragged.
+    dragging_panel: bool,
     /// A pane's scrollbar being dragged: its place in the tab in front, and
     /// where on the thumb it was taken hold of.
     dragging_scrollbar: Option<(usize, f32)>,
@@ -1137,6 +1139,7 @@ impl App {
             input_selecting: false,
             pending_model_words: None,
             dragging_divider: None,
+            dragging_panel: false,
             dragging_scrollbar: None,
             sizing_window: None,
             scroll_lights: HashMap::new(),
@@ -1689,6 +1692,35 @@ impl App {
     /// The tab in front's panes sized afresh to their rectangles, as a line
     /// between them is dragged: only its shells, and only those whose grid
     /// changes (`Session::resize` leaves the rest), not every tab's.
+    /// The assistant's panel's top edge dragged to window y `y`: its
+    /// height follows, a whole percent of the window within its range, and
+    /// the tab in front's shells with it; every tab's as it's let go.
+    fn drag_panel_edge(&mut self, y: f32) {
+        let Some(height) = ui::panel_height_at(&self.layout, y) else { return };
+        if height == self.config.window.panel_height {
+            return;
+        }
+        self.config.window.panel_height = height;
+        if let Some(r) = &self.renderer {
+            let (w, h) = r.size();
+            let cell = (r.atlas.metrics.width, r.atlas.metrics.height);
+            self.layout = Layout::compute(w as f32, h as f32, self.scale, cell, self.around(palette::ink().border.is_some()));
+        }
+        // The conversation's rows are laid out afresh, so a selection would
+        // name others.
+        self.ai.selection = None;
+        self.relayout_front();
+    }
+
+    /// The assistant's panel's top edge let go, or double-clicked back to
+    /// its first height: every tab's shells sized to the room it leaves,
+    /// and its height saved, as Settings saves a change.
+    fn panel_edge_let_go(&mut self) {
+        self.relayout();
+        self.save_config();
+        self.request_redraw();
+    }
+
     fn relayout_front(&mut self) {
         let (gap, layout, frames) = (self.pane_gap(), self.layout, self.frames(self.active));
         if let Some(t) = self.tabs.get_mut(self.active) {
@@ -5952,6 +5984,7 @@ impl App {
                 // pointer goes.
                 _ if self.sizing_window.is_some() => CursorIcon::NwseResize,
                 _ if self.sidebar.drag.is_some() => CursorIcon::Grabbing,
+                _ if self.dragging_panel => CursorIcon::NsResize,
                 Some(ResizeDirection::East | ResizeDirection::West) => CursorIcon::EwResize,
                 Some(ResizeDirection::North | ResizeDirection::South) => CursorIcon::NsResize,
                 Some(ResizeDirection::NorthEast | ResizeDirection::SouthWest) => CursorIcon::NeswResize,
@@ -5960,7 +5993,7 @@ impl App {
                     Some(Hit::SettingsCard | Hit::AboutCard | Hit::PickerCard | Hit::NameCard | Hit::GalleryCard | Hit::HistoryCard | Hit::HelpCard | Hit::ModelCard) => CursorIcon::Default,
                     Some(Hit::PickerField | Hit::PickerHue) => CursorIcon::Crosshair,
                     Some(Hit::Divider(_, true) | Hit::SidebarEdge) => CursorIcon::EwResize,
-                    Some(Hit::Divider(_, false)) => CursorIcon::NsResize,
+                    Some(Hit::Divider(_, false) | Hit::PanelEdge) => CursorIcon::NsResize,
                     Some(Hit::Scrollbar(_)) => CursorIcon::Default,
                     Some(Hit::FrameSize) if self.sizes_by_frame() => CursorIcon::NwseResize,
                     Some(Hit::FrameSize) => CursorIcon::Default,
@@ -6018,6 +6051,9 @@ impl App {
         }
         if self.sidebar.dragging {
             self.drag_sidebar_edge(p.0);
+        }
+        if self.dragging_panel {
+            self.drag_panel_edge(p.1);
         }
         if self.sidebar.pressed.is_some() {
             self.drag_sidebar_row(p);
@@ -6572,6 +6608,9 @@ impl App {
             if std::mem::take(&mut self.sidebar.dragging) {
                 self.sidebar_edge_let_go();
             }
+            if std::mem::take(&mut self.dragging_panel) {
+                self.panel_edge_let_go();
+            }
             if self.sidebar.pressed.is_some() {
                 self.sidebar_row_let_go();
             }
@@ -6815,6 +6854,17 @@ impl App {
                     self.relayout_front();
                 } else {
                     self.dragging_divider = Some((d.path, d.area));
+                }
+            }
+            // The panel's top edge: a drag makes it taller or shorter, a
+            // double click puts it back to its first height.
+            Hit::PanelEdge => {
+                if self.clicks.1 == 2 {
+                    self.dragging_panel = false;
+                    self.config.window.panel_height = ui::PANEL_HEIGHT;
+                    self.panel_edge_let_go();
+                } else {
+                    self.dragging_panel = true;
                 }
             }
             Hit::ScrollBottom(p) => {
@@ -9615,6 +9665,10 @@ impl App {
             }
             SettingId::TabSidebarWidth => {
                 self.config.window.tab_sidebar_width = settings::slider_value(self.config.window.tab_sidebar_width, change, settings::TAB_SIDEBAR_WIDTH);
+                self.relayout();
+            }
+            SettingId::PanelHeight => {
+                self.config.window.panel_height = settings::slider_value(self.config.window.panel_height, change, settings::PANEL_HEIGHT);
                 self.relayout();
             }
             SettingId::OnTop => {
@@ -14620,6 +14674,10 @@ impl ApplicationHandler<UserEvent> for App {
                     // pressed or dragged in the sidebar stays where it was.
                     self.sidebar.pressed = None;
                     self.sidebar.drag = None;
+                    // The panel's edge stays where it was dragged to.
+                    if std::mem::take(&mut self.dragging_panel) {
+                        self.panel_edge_let_go();
+                    }
                 }
                 if let Some(w) = &self.window {
                     self.platform.place_window_controls(w, ui::TITLE_HEIGHT as f64);

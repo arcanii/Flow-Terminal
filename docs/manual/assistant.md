@@ -5,6 +5,12 @@
 Adding a key and opening the panel are in [Getting started](../../README.md#getting-started),
 and the panel's keys in [Flow's keys](keys.md).
 
+The panel takes 42% of the window's height at first. Drag its top edge,
+just above the ✦ Flow AI header, to make it taller or shorter, from a fifth
+of the window to four fifths (the terminal always keeps a few rows); a
+double click there puts it back. [Settings](settings.md)' **Assistant's
+panel**, under General, says how tall it is.
+
 ## Models
 
 Settings' **Provider** and **Model**, under Assistant, pick who answers and
