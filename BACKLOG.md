@@ -1110,6 +1110,57 @@ it](docs/manual/keys.md)). Still to do:
   Copy on a line in backticks and on a command's card, have been checked in
   unit tests and snapshots only.
 
+## Resizing the assistant's panel
+
+Asked for on 2026-11-30: grab the top of the assistant's panel, where its
+header says ✦ Flow AI, and drag it up to make the panel taller, or down to
+make it shorter. Today the panel always takes 42% of the window's height
+(`Layout::compute`'s `height * 0.42`), at least 190 points and at most
+what leaves the terminal 140, and nothing changes it. Nothing is started.
+
+- **What it'd do:** over the panel's top edge the pointer becomes a
+  resize cursor (↕). A press there and a drag move the edge: the panel
+  grows and the terminal above it shrinks, a row at a time as the pointer
+  goes, as the pinned sidebar's right edge drags its width
+  (`Hit::SidebarEdge`, `drag_sidebar_edge`, `sidebar_edge_let_go`). A
+  double click puts it back to its usual height, as a double click on a
+  split's divider evens it.
+- **What it needs:**
+  - its height kept in the config, as `window.tab_sidebar_width` keeps the
+    sidebar's: a share of the window (`window.panel_share`, say, 0.42 at
+    first), which `Layout::compute` takes through `Around` in place of
+    0.42, within the same least and most, so a window resized keeps the
+    panel's proportion;
+  - a `Hit::PanelEdge` a few pixels tall along the panel's top, ahead of
+    the header's own hits only at the very edge, so the header's buttons,
+    the mode pill and a selection dragged in the panel still work; its
+    cursor `ResizeNorthSouth`;
+  - while it's dragged, `self.layout` worked out again and the tab in
+    front's shells resized (`relayout_front`); let go, every tab's
+    (`relayout`) and the config saved, as the sidebar's edge does;
+  - `Layout::size_for_part`, Fit window to, Fit text to and the Attach
+    panel's drop place (`app/attach.rs`), which lay the panel out by the
+    same rule, taking the share too.
+- **To decide:**
+  - a share of the window, which keeps its proportion as the window
+    resizes, or a height in points or rows, which keeps its size;
+  - whether Settings shows it (a Panel height row under Assistant, with
+    a Reset), and whether `flow-settings` may change it (it never reaches
+    `ai`, so the key belongs under `window` or `ui` if it should);
+  - whether keys resize it too while the panel has the keys (⌥↑ and ⌥↓,
+    say), for those who don't use the mouse;
+  - whether dragging it down past its least closes the panel, as some
+    terminals' panes do, or stops there.
+- **Readers:** the edge as a splitter (AccessKit's `Role::Splitter`), its
+  value the share, which Increment and Decrement step, as Settings'
+  sliders do.
+- **Tests:** `Layout::compute` with shares at the least, the most and
+  between, in short and tall windows (the terminal never below its 140
+  points); the drag's clamp worked out on its own, as pure as
+  `drag_sidebar_edge`'s math can be made.
+- **Docs:** the manual's assistant page (where the panel is), its
+  configuration page for the key, and Flow's keys if keys resize it.
+
 ## Files dropped on the assistant
 
 Asked for on 2026-11-16: a file dropped on the assistant for it to use,
