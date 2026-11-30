@@ -2,8 +2,7 @@ cask "flow-terminal" do
   version "@VERSION@"
   sha256 "@SHA256@"
 
-  url "https://github.com/arcanii/Flow-releases/releases/download/v#{version}-macos/Flow-#{version}-macos.dmg",
-      verified: "github.com/arcanii/Flow-releases/"
+  url "https://github.com/arcanii/Flow-releases/releases/download/v#{version}-macos/Flow-#{version}-macos.dmg"
   name "Flow"
   desc "Terminal emulator with a liquid-glass look and a built-in AI assistant"
   homepage "https://github.com/arcanii/Flow-Terminal"

@@ -28,9 +28,10 @@ Written from `macos/packaging/homebrew/flow-terminal.rb`, whose
 `@VERSION@` and `@SHA256@` `macos/scripts/cask.sh` fills:
 
 - `url`: the release's `Flow-<ver>-macos.dmg` under its `v<ver>-macos`
-  tag in Flow-releases (`verified:` that repository), its `sha256` the
-  one in the release's `SHA256SUMS-macos.txt`, checked against
-  `target/dist`'s DMG where it's there.
+  tag in Flow-releases, its `sha256` the one in the release's
+  `SHA256SUMS-macos.txt`, checked against `target/dist`'s DMG where it's
+  there. No `verified:`, which Homebrew 7 calls deprecated as it loads
+  the cask (`brew style` doesn't), the default check taking its place.
 - `livecheck` reads `appcast-macos.xml` (Sparkle's strategy), so
   `brew livecheck` finds a newer release as Flow's own updater does.
 - `auto_updates true`: Sparkle updates Flow in place, so `brew upgrade`
