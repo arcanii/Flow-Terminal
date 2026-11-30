@@ -255,8 +255,8 @@ much the same on Windows, macOS and Linux?**
 ### macOS
 
 - **System:** macOS 11 (Big Sur) or later.
-- **Processor:** Apple silicon (M1 or later). There's no build for Intel
-  Macs yet.
+- **Processor:** Apple silicon (M1 or later). Intel Macs aren't
+  supported.
 - **Graphics:** Metal, which every Mac on macOS 11 has.
 - **Shells:** zsh and bash, which come with macOS (Homebrew's bash where
   it's installed).
