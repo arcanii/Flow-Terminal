@@ -12659,6 +12659,13 @@ impl App {
                 if t > 5.5 {
                     self.capture(&dir.join("main.png"), true);
                     self.capture(&dir.join("main-alpha.png"), false);
+                    // The assistant's panel dragged taller, as its top
+                    // edge makes it, and back.
+                    self.config.window.panel_height = 70.0;
+                    self.relayout();
+                    self.capture(&dir.join("panel-height.png"), true);
+                    self.config.window.panel_height = ui::PANEL_HEIGHT;
+                    self.relayout();
                     self.key_dialog = Some(KeyDialog::api_key());
                     self.snapshot.as_mut().unwrap().stage = 2;
                     return;

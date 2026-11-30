@@ -37,7 +37,7 @@
 
 <p align="center">
   <a href="#install"><b>Download Flow</b></a> ·
-  <a href="#whats-new-in-0149"><b>What's new</b></a> ·
+  <a href="#whats-new-in-0150"><b>What's new</b></a> ·
   <a href="#requirements"><b>Requirements</b></a> ·
   <a href="docs/manual/install.md"><b>Install</b></a> ·
   <a href="#documentation"><b>Documentation</b></a> ·
@@ -56,46 +56,47 @@ terminal, and they ride the liquid and glow under the CRT like the text.
 
 ![Flow with the assistant panel open](docs/screenshots/main.png)
 
-## What's new in 0.1.49
+## What's new in 0.1.50
 
-Tabs come in groups now, on Windows, macOS and Linux.
+A taller assistant when you want one, and where each tab's server
+listens, on Windows, macOS and Linux.
 
 | | |
 | --- | --- |
-| ![The tab sidebar popped out over the terminal: tabs under their groups, each saying what it's doing](docs/screenshots/tab-sidebar.png) | ![The assistant's model list, the provider's own models below Flow's](docs/screenshots/assistant-models.png) |
-| The [tab sidebar](docs/manual/terminal.md#the-tab-sidebar), new in 0.1.49 | `/model` with the [provider's own models](docs/manual/assistant.md#models), new in 0.1.48 |
+| ![The assistant's panel dragged taller, its conversation filling most of the window](docs/screenshots/panel-height.png) | ![The tab sidebar: tabs under their groups, a server's tab saying where it listens](docs/screenshots/tab-sidebar.png) |
+| The [assistant's panel](docs/manual/assistant.md), dragged taller | A server's address on its tab's line in the [tab sidebar](docs/manual/terminal.md#the-tab-sidebar) |
 
-- **Name your tabs.** Double-click the tab in front, or choose **Rename**
-  from its menu, and type its name in place. Tabs keep the number they
-  opened with, so closing one no longer renumbers the rest
-  ([Naming a tab](docs/manual/terminal.md#naming-a-tab)).
-- **Groups of tabs.** Put tabs into named, colored groups, which stand
-  together in the title bar, marked in their color. A tab opened from a
-  group joins it, and Flow keeps your groups between launches
-  ([Groups of tabs](docs/manual/terminal.md#groups-of-tabs)).
-- **The tab sidebar.** `Ctrl+Shift+S` (`⇧⌘S` on macOS) lists every tab
-  under its group, each with what it's doing: a build's progress, the
-  command running, how the last one ended (✓ or ✗), or the git branch it's
-  on. It pops out over the terminal, or stays pinned beside it
+- **Resize the assistant's panel.** Drag its top edge, just above
+  **✦ Flow AI**, to make it taller or shorter, from a fifth of the window
+  to four fifths; the terminal follows as you drag. A double click there
+  puts it back to 42%, and Settings' **Assistant's panel**, under
+  General, sets it too ([The assistant](docs/manual/assistant.md)).
+- **A server's address in the tab sidebar.** Where a program in a tab
+  listens on a port, its line says where: `npm run dev · localhost:5173`
+  while it runs, or `localhost:5173` alone for a server left running in
+  the background, the lowest port first and how many more after it. The
+  tab's menu has **Open localhost:5173**, which opens it in your browser
   ([The tab sidebar](docs/manual/terminal.md#the-tab-sidebar)).
-- **Drag them.** Drag a tab in the sidebar, or along the title bar, into a
-  group, out of one, or anywhere among the tabs. Drag a group's header to
-  move the whole group.
-- **A theme for a group.** Its tabs wear it unless they have one of their
-  own, and tabs opened from the group start in it.
-- **Closing a busy tab asks first**, so a running build isn't lost to a
-  stray click.
+- **Homebrew, on the Mac.** Flow has a tap of its own:
+  `brew tap arcanii/flow`, `brew trust --cask arcanii/flow/flow-terminal`,
+  then `brew install --cask arcanii/flow/flow-terminal`
+  ([Install](docs/manual/install.md)).
 
 **Lately:**
+- **0.1.49:** tabs in groups. Name your tabs in place, put them into
+  named, colored groups that stand together in the title bar, and see
+  them all in a [sidebar](docs/manual/terminal.md#the-tab-sidebar)
+  (`Ctrl+Shift+S`, `⇧⌘S` on macOS) that pops out or stays pinned, saying
+  what each is doing: a build's progress, the command running, how the
+  last one ended, the git branch. Drag tabs into groups and out, in the
+  sidebar or the title bar, and give a group a theme of its own
+  ([Groups of tabs](docs/manual/terminal.md#groups-of-tabs)).
 - **0.1.48:** `/model` lists the models each provider offers, so a model
   released today can be chosen today. Your own [themes](docs/manual/themes.md)
   can wear the Flow notanAmiga CLI's window frame, and
   [3D models](docs/manual/images.md#3d-models) draw more of glTF: brushed
   metal, soap-bubble films, instanced forests, and files compressed with
   meshopt or Draco.
-- **0.1.47:** Flow's source opened, under the MIT License. The assistant's
-  input became a real text box, which brings back what you sent with ↑,
-  and `/model` switches the assistant's model from its panel.
 
 Every release's notes are on the
 [releases page](https://github.com/arcanii/Flow-releases/releases).
@@ -190,9 +191,9 @@ much the same on Windows, macOS and Linux?**
   colored, and wearing a theme of their own if you like, in a
   [sidebar](docs/manual/terminal.md#the-tab-sidebar) that pops out or
   stays pinned beside the terminal. It says what each tab is doing at a
-  glance (a build's progress, the command running, how the last one
-  ended, the git branch), and tabs drag into groups and out, there or in
-  the title bar.
+  glance (a build's progress, the command running, where a server
+  listens, how the last one ended, the git branch), and tabs drag into
+  groups and out, there or in the title bar.
 - **One Flow on all three systems,** as far as each one allows: the same
   features, settings and config file, with `Ctrl+Shift` where the Mac
   has `⌘`.

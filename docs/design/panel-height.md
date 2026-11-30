@@ -61,6 +61,11 @@ panel always took 42% of the window's height and nothing changed it.
   readers get the slider in Settings.
 - **Dragging it down to close it.** Esc and the assistant's key close it.
 
+## Snapshots
+
+- `panel-height.png`: the main window's picture again, the panel at 70%
+  of the window, as dragging its top edge leaves it (after `main.png`).
+
 ## Tests
 
 - `Layout::compute` at 20%, 42% and 80% in a tall window, and at 80% in a
