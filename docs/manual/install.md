@@ -20,11 +20,14 @@ open it and drag Flow to Applications. Or, with
 [Homebrew](https://brew.sh):
 
 ```bash
+brew tap arcanii/flow
+brew trust --cask arcanii/flow/flow-terminal
 brew install --cask arcanii/flow/flow-terminal
 ```
 
-- Flow's Homebrew tap, `arcanii/homebrew-flow`, holds its cask, written
-  at each Mac release. Flow still updates itself, so `brew upgrade`
+- Homebrew asks you to tap Flow's tap (`arcanii/homebrew-flow`, whose
+  cask is written at each Mac release) and to trust its cask, since it
+  isn't one of Homebrew's own, before it installs it. Flow still updates itself, so `brew upgrade`
   leaves it alone unless asked with `--greedy`, and
   `brew uninstall --zap --cask flow-terminal` takes its settings,
   history and apps away with it (an API key stays in your Keychain).

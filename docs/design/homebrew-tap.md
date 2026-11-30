@@ -7,8 +7,14 @@ Flow on the Mac.
 ## The tap
 
 - **Its repository:** `arcanii/homebrew-flow`, public, holding
-  `Casks/flow-terminal.rb` and a README. `brew install --cask
-  arcanii/flow/flow-terminal` taps it and installs from it.
+  `Casks/flow-terminal.rb` and a README (made 2026-11-30 with 0.1.50's
+  cask).
+- **Installing from it** takes three steps on Homebrew 7 (found as
+  0.1.50 went out): `brew tap arcanii/flow` (it no longer taps one on
+  the fly for `brew install arcanii/flow/flow-terminal`), `brew trust
+  --cask arcanii/flow/flow-terminal` (it loads no cask from a tap that
+  isn't its own until it's trusted, kept in `~/.homebrew/trust.json`),
+  then `brew install --cask arcanii/flow/flow-terminal`.
 - **The name** `flow-terminal`, as the .deb's and the AUR's packages are
   named. Homebrew's own casks have none of that name (nor `flow`,
   checked 2026-11-30 at formulae.brew.sh).

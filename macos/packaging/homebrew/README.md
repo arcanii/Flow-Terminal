@@ -2,9 +2,12 @@
 
 [Flow](https://github.com/arcanii/Flow-Terminal) is a terminal emulator
 with a liquid-glass look and a built-in AI assistant. This tap installs it
-on a Mac with Apple silicon, macOS 11 or later:
+on a Mac with Apple silicon, macOS 11 or later. Homebrew asks you to
+tap it and to trust its cask, since it isn't one of Homebrew's own:
 
 ```bash
+brew tap arcanii/flow
+brew trust --cask arcanii/flow/flow-terminal
 brew install --cask arcanii/flow/flow-terminal
 ```
 
