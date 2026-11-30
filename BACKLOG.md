@@ -1820,7 +1820,11 @@ the entry as it was backlogged.
 ## A Homebrew tap
 
 Asked for on 2026-11-27: a Homebrew tap of our own, so `brew` installs
-Flow on the Mac. Nothing is started. What's known:
+Flow on the Mac. **Built** on 2026-11-30 for 0.1.50, as
+`docs/design/homebrew-tap.md` says: `macos/scripts/cask.sh` writes
+`Casks/flow-terminal.rb` from `macos/packaging/homebrew/`, a step of
+`macos/RELEASING.md`; no `binary` for `flow`, which Homebrew's own
+formula `flow` takes. What follows is the entry as it was backlogged.
 
 - **What a tap is:** a repository named `homebrew-<name>`, such as
   `arcanii/homebrew-flow`.

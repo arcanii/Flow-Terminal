@@ -3930,6 +3930,12 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
   Keychain or a key file the Windows scripts take as `-KeyFile`, so Linux
   tarballs are signed on the Mac (`windows/scripts/sign-release.sh` signs any
   file) and `linux/scripts/make-appcast.sh --signature` takes the result.
+- **Flow's Homebrew tap** (`arcanii/homebrew-flow`, from 0.1.50,
+  `docs/design/homebrew-tap.md`): `macos/scripts/cask.sh <ver>` writes
+  its `Casks/flow-terminal.rb` from `macos/packaging/homebrew/` with the
+  checksum the release publishes and runs `brew style` on it, a step of
+  `macos/RELEASING.md` after the appcast; pushing it, which reaches
+  everyone who tapped, only when asked.
 - `macos/scripts/release.sh --adhoc --allow-dirty` runs the whole macOS release
   (Sparkle, notices, signing, DMG) without a certificate, for this Mac only.
 - Linux 0.1.49 (x86-64, the tarball and the .deb, each signed in the

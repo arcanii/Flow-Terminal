@@ -16,7 +16,18 @@
 
 **macOS 11 or later:** download `Flow-<version>-macos.dmg` from the newest `-macos`
 release on the [releases page](https://github.com/arcanii/Flow-releases/releases),
-open it and drag Flow to Applications.
+open it and drag Flow to Applications. Or, with
+[Homebrew](https://brew.sh):
+
+```bash
+brew install --cask arcanii/flow/flow-terminal
+```
+
+- Flow's Homebrew tap, `arcanii/homebrew-flow`, holds its cask, written
+  at each Mac release. Flow still updates itself, so `brew upgrade`
+  leaves it alone unless asked with `--greedy`, and
+  `brew uninstall --zap --cask flow-terminal` takes its settings,
+  history and apps away with it (an API key stays in your Keychain).
 
 - Releases are signed with Developer ID and notarized by Apple, so Flow opens
   without a warning.

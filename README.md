@@ -309,7 +309,8 @@ much the same on Windows, macOS and Linux?**
   portable zip beside it.
 - **macOS:** `Flow-<version>-macos.dmg` from the newest `-macos` release on
   the [releases page](https://github.com/arcanii/Flow-releases/releases);
-  drag Flow to Applications.
+  drag Flow to Applications. Or with Homebrew:
+  `brew install --cask arcanii/flow/flow-terminal`.
 - **Linux:** from the newest `-linux` release,
   `sudo apt install ./Flow-<version>-linux-amd64.deb` on Debian or Ubuntu,
   or unpack `Flow-<version>-linux-x86_64.tar.gz` and run its `install.sh`

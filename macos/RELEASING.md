@@ -135,6 +135,19 @@ All commands below run from the repo root. The scripts are in
    the release to its source. A release found untagged later: with no
    merge commits, the build names the commit, the `<build> - 2000`th
    (`build_offset`), `git rev-list --reverse HEAD | sed -n <n>p`.
+8. **Update the Homebrew tap**, `arcanii/homebrew-flow`
+   ([docs/design/homebrew-tap.md](../docs/design/homebrew-tap.md)), once
+   the release and its appcast are out:
+   ```sh
+   git clone https://github.com/arcanii/homebrew-flow.git target/homebrew/homebrew-flow
+   macos/scripts/cask.sh <ver>
+   ```
+   (`git pull` there instead, once it's cloned.) This writes
+   `Casks/flow-terminal.rb` from `macos/packaging/homebrew/` with the
+   checksum the release publishes, checked against `target/dist`'s DMG,
+   and the tap's README, and runs `brew style` on the cask. Then commit
+   there and push, which publishes it to everyone who tapped: only when
+   asked.
 
 ## flowapp's apps
 
