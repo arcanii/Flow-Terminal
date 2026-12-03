@@ -8,7 +8,10 @@
 //! `examples/theme_package.rs` makes one; with `--skills`, a package of
 //! skills for the assistant (`catalog.skills`), the same, as
 //! `examples/skill_package.rs` makes one. An app with programs may carry
-//! skills too, in a `skills/` folder in its download, and needs neither. `--flow 0.1.34` says the
+//! skills too, in a `skills/` folder in its download, and needs neither.
+//! An app of data alone, which another app's programs read (flow-say's
+//! packs of voices, `flow-say-zh`), names no programs and has one download,
+//! `--platform any`, as a package does. `--flow 0.1.34` says the
 //! download needs that Flow or a newer one, which an older Flow's flowapp
 //! holds it back for (`--flow none` takes that off); without it, the
 //! download keeps what this system's before it said, since an app seldom
@@ -109,8 +112,11 @@ fn main() -> anyhow::Result<()> {
         app.bundled = bundled;
     }
     let package = themes || skills;
-    if app.programs.is_empty() && !package {
-        bail!("{name} names no programs (--programs)");
+    // An app of data alone, read by another app's programs (flow-say's
+    // packs of voices), names none, and its one download is for every
+    // system, as a package's is; flowapp installs it as it installs one.
+    if app.programs.is_empty() && !package && platform != apps::ANY {
+        bail!("{name} names no programs (--programs); an app of data alone has one download, --platform {}", apps::ANY);
     }
     if package && (!app.programs.is_empty() || platform != apps::ANY) {
         bail!("a package of {} has no programs, and one download, --platform {}", if themes { "themes" } else { "skills" }, apps::ANY);

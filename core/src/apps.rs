@@ -2422,6 +2422,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A download of data alone, `files` (each a path and its text), as a
+    /// `.tar.gz`, and what the catalog would say of it.
+    fn data_package(files: &[(&str, &str)], version: &str, signing: &SigningKey) -> (Vec<u8>, Download) {
+        let dir = tempdir();
+        for (path, text) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), text).unwrap();
+        }
+        let tarball = std::env::temp_dir().join(format!("{}.tar.gz", dir.file_name().unwrap().to_string_lossy()));
+        assert!(Command::new("tar").arg("-czf").arg(&tarball).arg("-C").arg(&dir).arg(".").status().unwrap().success());
+        let bytes = std::fs::read(&tarball).unwrap();
+        let sha256 = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let signature = STANDARD.encode(signing.sign(&bytes).to_bytes());
+        let download = Download { version: version.into(), url: tarball.to_string_lossy().into(), size: bytes.len() as u64, sha256, signature, ..Download::default() };
+        let _ = std::fs::remove_dir_all(&dir);
+        (bytes, download)
+    }
+
+    #[test]
+    fn an_app_of_data_alone_installs_from_its_download_for_every_system_and_puts_nothing_in_bin() {
+        // flow-say's packs of voices: data its programs read, no programs
+        // of their own, one download for every system.
+        let root = tempdir();
+        let (signing, public) = key();
+        let (_, download) = data_package(&[("pack.json", "{\"format\": 1}\n"), ("share/phrases.txt", "银行: yín háng\n")], "0.1.0", &signing);
+        let mut app = App { version: "0.1.0".into(), summary: "Kokoro v1.1-zh's voices for flow-say".into(), ..App::default() };
+        app.downloads.insert(ANY.into(), download.clone());
+        assert_eq!(app.here(), Some(&download));
+        let kept = install(&root, "flow-say-zh", &app, &public).unwrap();
+        assert!(kept.programs.is_empty() && kept.kind.is_empty() && !kept.themes() && !kept.skills());
+        assert_eq!(std::fs::read_to_string(root.join("flow-say-zh/0.1.0/share/phrases.txt")).unwrap(), "银行: yín háng\n");
+        assert!(!root.join("bin").exists(), "no program, so nothing in bin/");
+        assert_eq!(Installed::load(&root).apps["flow-say-zh"], kept);
+        assert_eq!(programs_of(&Installed::load(&root), "flow-say-zh"), None);
+        // Upgraded and removed as any app is, what's beside its versions
+        // (the voice it fetched) going with it.
+        let (_, newer) = data_package(&[("pack.json", "{\"format\": 1}\n")], "0.1.1", &signing);
+        app.downloads.insert(ANY.into(), newer);
+        std::fs::create_dir_all(root.join("flow-say-zh/kokoro")).unwrap();
+        assert_eq!(install(&root, "flow-say-zh", &app, &public).unwrap().version, "0.1.1");
+        assert!(!root.join("flow-say-zh/0.1.0").exists() && root.join("flow-say-zh/kokoro").is_dir());
+        assert_eq!(remove(&root, "flow-say-zh"), Ok(true));
+        assert!(!root.join("flow-say-zh").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     #[cfg(unix)]
     fn a_program_put_first_follows_its_upgrades_and_goes_with_its_app() {
