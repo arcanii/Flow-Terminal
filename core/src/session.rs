@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use alacritty_terminal::event::{Event as TermEvent, EventListener, WindowSize};
@@ -1368,7 +1368,7 @@ impl Session {
     /// Begins reading the shell's output (once).
     pub fn start(&mut self) {
         if let Some((reader, replies, waker)) = self.unread.take() {
-            spawn_reader(reader, self.emu.clone(), self.state.clone(), self.pty.clone(), replies, waker, None);
+            spawn_reader(reader, self.emu.clone(), self.state.clone(), Arc::downgrade(&self.pty), replies, waker, None);
         }
     }
 
@@ -1380,7 +1380,7 @@ impl Session {
     /// shows `picture` in the middle of the screen.
     pub fn start_typing(&mut self, text: String, baud: u32, logo: Option<Image>, picture: Option<Image>) {
         if let Some((reader, replies, waker)) = self.unread.take() {
-            spawn_reader(reader, self.emu.clone(), self.state.clone(), self.pty.clone(), replies, waker, Some(Typing { text, baud, logo, picture }));
+            spawn_reader(reader, self.emu.clone(), self.state.clone(), Arc::downgrade(&self.pty), replies, waker, Some(Typing { text, baud, logo, picture }));
         }
     }
 
@@ -2126,11 +2126,16 @@ struct Typing {
     picture: Option<Image>,
 }
 
+/// Reads the shell's output until the pty ends. It holds the pty only
+/// weakly, for ConPTY's first output (`Pty::heard`): on Windows the pty is
+/// the pseudoconsole, whose console outlives the shell until it's closed,
+/// and its output ends only then. Held strongly here, a tab closed kept its
+/// console and this thread until Flow quit.
 fn spawn_reader(
     mut reader: Box<dyn Read + Send>,
     emu: Arc<Mutex<Emulator>>,
     state: Arc<Mutex<ShellState>>,
-    pty: Arc<Mutex<Pty>>,
+    pty: Weak<Mutex<Pty>>,
     replies: Replies,
     waker: Waker,
     typing: Option<Typing>,
@@ -2167,7 +2172,9 @@ fn spawn_reader(
                 // answered (see `Pty`).
                 if !heard {
                     heard = true;
-                    pty.lock().heard();
+                    if let Some(pty) = pty.upgrade() {
+                        pty.lock().heard();
+                    }
                 }
                 {
                     let mut state = state.lock();
