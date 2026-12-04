@@ -125,7 +125,7 @@ impl MenuTarget {
 }
 
 /// Commands without an argument, in tag order (tag = index + 1).
-const COMMANDS: [Command; 44] = [
+const COMMANDS: [Command; 46] = [
     Command::About,
     Command::CheckForUpdates,
     Command::Settings,
@@ -170,6 +170,8 @@ const COMMANDS: [Command; 44] = [
     Command::RenameTab,
     Command::NewGroup,
     Command::TabSidebar,
+    Command::NewWindow,
+    Command::MoveTabToNewWindow,
 ];
 /// `Command::NewTabWith(i)` is tagged `SHELL_TAG + i`, and
 /// `Command::HelpPage(i)` `HELP_TAG + i`.
@@ -357,6 +359,7 @@ pub fn install_menu_bar(waker: Waker, shells: &[String], can_update: bool) {
 
     // Tabs, as in Terminal: ⌘1…⌘9 pick one (handled with the keys, not here).
     let menu = m.submenu(&bar, t("menu.shell"));
+    m.bound(&menu, t("menu.new_window"), Command::NewWindow);
     m.bound(&menu, t("menu.new_tab"), Command::NewTab);
     for (i, label) in shells.iter().enumerate() {
         m.command(&menu, &tf("menu.new_shell_tab", &[("shell", label)]), Command::NewTabWith(i), "", NONE);
@@ -423,6 +426,8 @@ pub fn install_menu_bar(waker: Waker, shells: &[String], can_update: bool) {
     m.system(&menu, t("menu.minimize"), sel!(performMiniaturize:), "m", CMD);
     m.system(&menu, t("menu.zoom"), sel!(performZoom:), "", NONE);
     m.bound(&menu, t("menu.on_top"), Command::ToggleOnTop);
+    m.separator(&menu);
+    m.bound(&menu, t("menu.move_tab_to_new_window"), Command::MoveTabToNewWindow);
     m.separator(&menu);
     m.system(&menu, t("menu.bring_all"), sel!(arrangeInFront:), "", NONE);
     app.setWindowsMenu(Some(&menu));

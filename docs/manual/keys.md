@@ -25,8 +25,10 @@ they're bound.
 | `Esc` (panel) | `Esc` (panel) | Stop Claude, let go of a selection, clear the input, or go back to the terminal |
 | `Ctrl+L` (panel) | `⌃L` (panel) | Start a new conversation |
 | `Ctrl+Shift+T` | `⌘T` | New tab with the default shell (+ in the title bar too; … beside it picks the shell and the theme) |
-| `Ctrl+Shift+W` | `⌘W` | Close the pane in front, or the tab (the last one closes Flow); where something runs in it, a toast says what, and the key again within a few seconds closes it |
+| `Ctrl+Shift+W` | `⌘W` | Close the pane in front, or the tab (a window's last closes the window, and Flow's last window quits it); where something runs in it, a toast says what, and the key again within a few seconds closes it |
 | double-click a tab, or none at first ([Keys](settings.md)) | double-click a tab, or none at first, **Shell → Rename Tab** | [Name the tab](terminal.md#naming-a-tab) in front, typed in its pill: Enter keeps the name, Esc puts back the one before, and an empty name gives the tab its shell's again |
+| `Ctrl+Shift+N` | `⌘N`, **Shell → New Window** | A [new window](terminal.md#windows) beside the one in front, with a tab of the default shell |
+| none at first ([Keys](settings.md)) | none at first, **Window → Move Tab to New Window** | The tab in front into a [window of its own](terminal.md#windows); dragging a tab well out of the window does it too |
 | `Ctrl+Shift+S` | `⇧⌘S`, **View → Tab Sidebar** | The [tab sidebar](terminal.md#the-tab-sidebar) out over the terminal, or away again; its own keys are on that page |
 | none at first ([Keys](settings.md)) | none at first, **Shell → New Group** | Put the tab in front into a [group](terminal.md#groups-of-tabs) of its own (the palette moves it into another, or out) |
 | `Ctrl+Shift+1..9` | `⌘1`…`⌘9` | Show tab 1–9 |
@@ -267,7 +269,7 @@ Only the keys you change are kept, under `[keys]` in `config.toml`:
 
 ```toml
 [keys]
-new_tab = "cmd+n"
+new_tab = "cmd+j"
 record = "none"
 bigger_text = ["cmd+plus", "cmd+="]
 go_to_tab = "ctrl"

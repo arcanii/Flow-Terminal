@@ -1817,6 +1817,40 @@ the entry as it was backlogged.
   Mac's and Windows' readers against a listener a test opens on a free
   port, and the line's choice as `tab_sidebar::line`'s tests choose it.
 
+## Tabs torn out into windows
+
+Asked for on 2026-12-04: a tab dragged out of Flow's window opens in a
+window of its own, still running, as Chrome's and Firefox's do, and one
+dragged onto another Flow window's title bar goes in among its tabs.
+Designed that day (`docs/design/tab-tear-out.md`): one Flow with several
+windows, not a second Flow handed the tab's pty, which Windows' ConPTY
+can't do. **Built** on 2026-12-04 for 0.1.51, its five steps (the split
+with one window, more windows, `tabs.json` for each, the drag, the
+picture and the words), and tried on the Mac in a test copy, the drag
+by hand; Windows and Linux (X11 and Wayland apart) are still to try.
+
+- **Built:** New Window (⌘N, Ctrl+Shift+N); Move to New Window in a tab's
+  and a group's menu, Move Tab to New Window in the palette and the Mac's
+  Window menu; a tab, or a group's header, dragged well out of the window
+  opens in one of its own under the pointer, or lands in another Flow
+  window's title bar or pinned sidebar, its gap line drawn there; each
+  window its own tabs, groups and sidebar, titled by its tab in front;
+  the assistant and Settings Flow's, Settings in one window at a time;
+  closing a window ends its tabs, asking while something runs;
+  `tabs.json` keeps every window with its size and place; the hotkey
+  drops the window last in front; on Wayland, where no window knows its
+  place, a tab let go outside waits a quarter second for another window
+  to say the pointer came in over its bar.
+- **Left:**
+  - A window that follows the pointer while the tab is still held, as
+    Chrome's does. Flow can't draw outside its window, so past the edge
+    only the pointer changes and the window opens at release. On Wayland
+    it needs `xdg_toplevel_drag`, which winit hasn't.
+  - One wgpu device for every window: each has its own for now, so a
+    second window costs another device's memory.
+  - Several picked tabs dragged out at once (a plain press lets them go,
+    as within a window).
+
 ## A Homebrew tap
 
 Asked for on 2026-11-27: a Homebrew tap of our own, so `brew` installs

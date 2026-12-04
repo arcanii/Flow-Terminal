@@ -319,7 +319,7 @@ fn keys_page() -> String {
 
 /// The keys the pages name (`{history}`) that are Flow's keys, and their
 /// names in `keys::TABLE`: shown as they're bound.
-const BOUND: [(&str, &str); 28] = [
+const BOUND: [(&str, &str); 29] = [
     ("help", "help"),
     ("history", "search_history"),
     ("find", "find"),
@@ -348,6 +348,7 @@ const BOUND: [(&str, &str); 28] = [
     ("restart", "restart_tab"),
     ("next_tab", "next_tab"),
     ("sidebar", "tab_sidebar"),
+    ("new_window", "new_window"),
 ];
 
 /// The keys the pages name that are inside Flow's own screens, which

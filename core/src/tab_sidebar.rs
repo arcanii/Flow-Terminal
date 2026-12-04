@@ -116,6 +116,86 @@ pub enum Drop {
     /// Into the title bar's gap before the tab at `at` (the tabs' count:
     /// after the last): into group `group` there, else loose ([`bar_drop`]).
     Bar { at: usize, group: Option<u64> },
+    /// Out of every Flow window, or over one away from its title bar and
+    /// pinned sidebar: into a window of its own, opened where it's let go
+    /// ([`torn_out`]; `docs/design/tab-tear-out.md`).
+    NewWindow,
+}
+
+/// How far past its window's edge, in points, a tab or group dragged goes
+/// before it's torn out into a window of its own, so a drag that strays a
+/// little past the edge (above the title bar, most often) makes none.
+pub const TEAR_AFTER: f32 = 24.0;
+
+/// Whether `p`, in a window `size` big, is `margin` past one of its edges
+/// (all in pixels): what's dragged there is torn out of the window.
+pub fn torn_out(size: (f32, f32), p: (f32, f32), margin: f32) -> bool {
+    p.0 < -margin || p.1 < -margin || p.0 > size.0 + margin || p.1 > size.1 + margin
+}
+
+/// Where a tab or a group (`group`) dragged from another window would land
+/// along this one's title bar, `tabs` being its pills in order, with the
+/// pointer over the pill at `over` (the tabs' count: past the last), `part`
+/// of the way across it: as [`bar_drop`] places a tab of its own, anywhere
+/// being somewhere new; a group only in a loose gap, the nearer end of a
+/// group whose tabs it would part.
+pub fn incoming_bar_drop(tabs: &[Listed], group: bool, over: usize, part: f32) -> Drop {
+    let Some(t) = tabs.get(over) else { return Drop::Bar { at: tabs.len(), group: None } };
+    let at = if part < 0.5 { over } else { over + 1 };
+    let joins = t.group.filter(|&g| {
+        let first = over == 0 || tabs[over - 1].group != Some(g);
+        let last = tabs.get(over + 1).is_none_or(|n| n.group != Some(g));
+        !(first && part < 0.25 || last && part > 0.75)
+    });
+    if !group {
+        return Drop::Bar { at, group: joins };
+    }
+    // A group's tabs either side of the gap: out to the nearer end of them.
+    let inside = |at: usize| at > 0 && at < tabs.len() && tabs[at - 1].group.is_some() && tabs[at - 1].group == tabs[at].group;
+    if !inside(at) {
+        return Drop::Bar { at, group: None };
+    }
+    let g = tabs[at].group;
+    let start = tabs[..at].iter().rposition(|t| t.group != g).map_or(0, |k| k + 1);
+    let end = tabs[at..].iter().position(|t| t.group != g).map_or(tabs.len(), |k| at + k);
+    Drop::Bar { at: if at - start <= end - at { start } else { end }, group: None }
+}
+
+/// Where a tab or a group (`group`) dragged from another window would land
+/// in this one's sidebar, with the pointer over the row at `over` (the
+/// rows' count: past the last), `part` of the way down it: as [`drop_at`]
+/// places a row of its own, anywhere being somewhere new. A tab lands on
+/// a header's middle (into that group) or in the gap nearer the pointer,
+/// never among a split tab's panes; a group only where it parts no other.
+pub fn incoming_drop_at(rows: &[Row], group_of: impl Fn(u64) -> Option<u64>, group: bool, over: usize, part: f32) -> Drop {
+    let group_in = |row: Option<&Row>| match row.map(|r| r.id) {
+        Some(RowId::Tab(id) | RowId::Pane(id, _)) => group_of(id),
+        _ => None,
+    };
+    if let (false, Some(&Row { id: RowId::Group(g), .. })) = (group, rows.get(over)) {
+        if (0.25..0.75).contains(&part) {
+            return Drop::Into(g);
+        }
+    }
+    let mut at = (if part < 0.5 { over } else { over + 1 }).min(rows.len());
+    while rows.get(at).is_some_and(|r| matches!(r.id, RowId::Pane(..))) {
+        at += 1;
+    }
+    let joins = group_in(rows.get(at));
+    if !group {
+        return Drop::Gap { at, group: joins };
+    }
+    // Inside a group's rows: out to the nearer end of them.
+    if let Some(g) = joins {
+        if let Some(head) = rows.iter().position(|r| r.id == RowId::Group(g)) {
+            let last = rows.iter().rposition(|r| group_in(Some(r)) == Some(g)).unwrap_or(head);
+            let end = last + 1;
+            if at > head && at < end {
+                at = if at - head <= end - at { head } else { end };
+            }
+        }
+    }
+    Drop::Gap { at, group: None }
 }
 
 /// Where row `dragged` (a tab's or a group's header) would land with the
@@ -382,6 +462,9 @@ pub enum MenuItem {
     GroupTheme(Option<usize>),
     /// Where the tab's pane in front listens, opened in the browser.
     OpenAddress,
+    /// The tab, or the group with every tab in it, into a window of its
+    /// own (`docs/design/tab-tear-out.md`).
+    NewWindow,
     /// Every tab of the group out of it.
     UngroupAll,
     /// Every tab of the group closed.
@@ -401,7 +484,7 @@ pub struct Menu {
 }
 
 /// A tab's menu: Rename, Move to each other group and to a new one,
-/// Ungroup where it's in one, Restart Tab and Close.
+/// Ungroup where it's in one, Move to New Window, Restart Tab and Close.
 pub fn tab_menu(tab: u64, group: Option<u64>, groups: &TabGroups, listens: bool) -> Menu {
     let mut items = vec![MenuItem::Rename];
     if listens {
@@ -412,7 +495,7 @@ pub fn tab_menu(tab: u64, group: Option<u64>, groups: &TabGroups, listens: bool)
     if group.is_some() {
         items.push(MenuItem::Ungroup);
     }
-    items.extend([MenuItem::RestartTab, MenuItem::CloseTab]);
+    items.extend([MenuItem::NewWindow, MenuItem::RestartTab, MenuItem::CloseTab]);
     Menu { row: RowId::Tab(tab), items, chosen: 0, many: 1, pill: false }
 }
 
@@ -430,11 +513,12 @@ pub fn picked_menu(tab: u64, many: usize, grouped: bool, groups: &TabGroups) -> 
     Menu { row: RowId::Tab(tab), items, chosen: 0, many, pill: false }
 }
 
-/// A group's menu: Rename, each color, Theme…, Ungroup and Close Group.
+/// A group's menu: Rename, each color, Theme…, Move to New Window,
+/// Ungroup and Close Group.
 pub fn group_menu(group: u64) -> Menu {
     let mut items = vec![MenuItem::Rename];
     items.extend((0..COLORS.len()).map(MenuItem::Color));
-    items.extend([MenuItem::Theme, MenuItem::UngroupAll, MenuItem::CloseGroup]);
+    items.extend([MenuItem::Theme, MenuItem::NewWindow, MenuItem::UngroupAll, MenuItem::CloseGroup]);
     Menu { row: RowId::Group(group), items, chosen: 0, many: 1, pill: false }
 }
 
@@ -469,6 +553,7 @@ pub fn words(item: MenuItem, groups: &TabGroups, many: usize, themes: &[String],
         MenuItem::GroupTheme(None) => t("sidebar.theme_none").to_string(),
         MenuItem::GroupTheme(Some(k)) => themes.get(k).map(|id| crate::looks::name(id)).unwrap_or_default(),
         MenuItem::OpenAddress => tf("sidebar.open_address", &[("address", &address)]),
+        MenuItem::NewWindow => t("sidebar.to_new_window").to_string(),
         MenuItem::UngroupAll => t("sidebar.ungroup").to_string(),
         MenuItem::CloseGroup => t("sidebar.close_group").to_string(),
     }
@@ -698,6 +783,68 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_dragged_well_past_its_windows_edge_is_torn_out() {
+        let (size, margin) = ((1000.0, 600.0), 24.0);
+        // Inside, and a little past an edge: still the window's.
+        for p in [(500.0, 300.0), (0.0, 0.0), (-20.0, 300.0), (500.0, -24.0), (1020.0, 610.0)] {
+            assert!(!torn_out(size, p, margin), "{p:?}");
+        }
+        // Past the margin above the title bar, to the side, or below.
+        for p in [(500.0, -25.0), (-30.0, 300.0), (1030.0, 300.0), (500.0, 700.0)] {
+            assert!(torn_out(size, p, margin), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_from_another_window_lands_in_any_gap_of_the_title_bar() {
+        let (_, tabs, one, two) = grouped();
+        let bar = listed(&tabs, &[1; 5]);
+        let tab = |over: usize, part: f32| incoming_bar_drop(&bar, false, over, part);
+        let gap = |at: usize, group: Option<u64>| Drop::Bar { at, group };
+        // Pills: 1, [2 3] in one, [4] in two, 5.
+        assert_eq!(tab(0, 0.2), gap(0, None), "before the first");
+        assert_eq!(tab(0, 0.8), gap(1, None), "beside itself is new: this one has none of its own");
+        assert_eq!(tab(1, 0.4), gap(1, Some(one)), "first in a group");
+        assert_eq!(tab(2, 0.4), gap(2, Some(one)), "between a group's tabs");
+        assert_eq!(tab(2, 0.9), gap(3, None), "after a group");
+        assert_eq!(tab(3, 0.5), gap(4, Some(two)), "a group of one");
+        assert_eq!(tab(bar.len(), 0.0), gap(5, None), "past the last");
+        assert_eq!(incoming_bar_drop(&[], false, 0, 0.0), gap(0, None), "a window with no tabs");
+        // A group, only in a loose gap: out of a group it would part.
+        let group = |over: usize, part: f32| incoming_bar_drop(&bar, true, over, part);
+        assert_eq!(group(2, 0.2), gap(1, None), "between one's tabs, nearer its start");
+        assert_eq!(group(2, 0.6), gap(3, None), "nearer its end");
+        assert_eq!(group(1, 0.4), gap(1, None), "before one, not into it");
+        assert_eq!(group(3, 0.6), gap(4, None), "after two, a group of one");
+        assert_eq!(group(4, 0.6), gap(5, None), "after the last");
+    }
+
+    #[test]
+    fn a_tab_or_group_from_another_window_lands_in_the_sidebar_where_the_pointer_says() {
+        let (groups, tabs, one, two) = grouped();
+        let all = rows(&listed(&tabs, &[1; 5]), &groups, &[]);
+        let group_of = |id: u64| tabs.iter().find(|t| t.0 == id).and_then(|t| t.1);
+        let tab = |over: usize, part: f32| incoming_drop_at(&all, group_of, false, over, part);
+        // Rows: tab 1, group one, 2, 3, group two, 4, 5.
+        assert_eq!(tab(1, 0.5), Drop::Into(one), "a header's middle");
+        assert_eq!(tab(4, 0.5), Drop::Into(two));
+        assert_eq!(tab(1, 0.1), Drop::Gap { at: 1, group: None }, "a header's top: before the group");
+        assert_eq!(tab(2, 0.2), Drop::Gap { at: 2, group: Some(one) }, "first in a group");
+        assert_eq!(tab(0, 0.8), Drop::Gap { at: 1, group: None }, "beside a loose tab");
+        assert_eq!(tab(all.len(), 0.0), Drop::Gap { at: all.len(), group: None }, "past the last row");
+        // Never among a split tab's panes: after them.
+        let split = rows(&listed(&tabs, &[1, 2, 1, 1, 1]), &groups, &[2]);
+        assert_eq!(incoming_drop_at(&split, group_of, false, 3, 0.2), Drop::Gap { at: 5, group: Some(one) });
+        // A group: onto no header, and out of another's rows.
+        let group = |over: usize, part: f32| incoming_drop_at(&all, group_of, true, over, part);
+        assert_eq!(group(1, 0.5), Drop::Gap { at: 1, group: None }, "a header's middle: its nearer end");
+        assert_eq!(group(2, 0.8), Drop::Gap { at: 4, group: None }, "between one's tabs, nearer its end");
+        assert_eq!(group(5, 0.2), Drop::Gap { at: 4, group: None }, "group two's first tab: before it");
+        assert_eq!(group(6, 0.8), Drop::Gap { at: 7, group: None }, "after the last");
+        assert_eq!(incoming_drop_at(&[], group_of, true, 0, 0.0), Drop::Gap { at: 0, group: None }, "a window with no rows");
+    }
+
+    #[test]
     fn a_group_dragged_lands_only_between_groups_and_loose_tabs() {
         let (groups, tabs, one, two) = grouped();
         let all = rows(&listed(&tabs, &[1; 5]), &groups, &[]);
@@ -783,12 +930,13 @@ mod tests {
     fn the_menus_hold_what_a_tab_or_a_group_can_do() {
         let (groups, _, one, two) = grouped();
         use MenuItem::*;
-        assert_eq!(tab_menu(2, Some(one), &groups, false).items, [Rename, MoveTo(two), MoveToNew, Ungroup, RestartTab, CloseTab]);
-        assert_eq!(tab_menu(1, None, &groups, false).items, [Rename, MoveTo(one), MoveTo(two), MoveToNew, RestartTab, CloseTab]);
+        assert_eq!(tab_menu(2, Some(one), &groups, false).items, [Rename, MoveTo(two), MoveToNew, Ungroup, NewWindow, RestartTab, CloseTab]);
+        assert_eq!(tab_menu(1, None, &groups, false).items, [Rename, MoveTo(one), MoveTo(two), MoveToNew, NewWindow, RestartTab, CloseTab]);
         // A tab whose pane listens can open its address, after Rename.
-        assert_eq!(tab_menu(1, None, &groups, true).items, [Rename, OpenAddress, MoveTo(one), MoveTo(two), MoveToNew, RestartTab, CloseTab]);
+        assert_eq!(tab_menu(1, None, &groups, true).items, [Rename, OpenAddress, MoveTo(one), MoveTo(two), MoveToNew, NewWindow, RestartTab, CloseTab]);
         let menu = group_menu(one);
-        assert_eq!(menu.items.len(), 4 + COLORS.len());
+        assert_eq!(menu.items.len(), 5 + COLORS.len());
+        assert!(menu.items.contains(&NewWindow));
         assert_eq!((menu.items[1], *menu.items.last().unwrap()), (Color(0), CloseGroup));
         assert!(menu.items.contains(&Theme));
         crate::i18n::set_language("en", &[]);

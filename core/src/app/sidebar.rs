@@ -13,7 +13,7 @@ use crate::tab_sidebar::{self, Arrow, Doing, MenuItem, Row, RowId};
 
 impl App {
     /// The tabs as the sidebar's rows see them.
-    fn listed(&self) -> Vec<tab_sidebar::Listed> {
+    pub(super) fn listed(&self) -> Vec<tab_sidebar::Listed> {
         self.tabs.iter().map(|t| tab_sidebar::Listed { id: t.id, group: t.group, panes: t.panes.len() }).collect()
     }
 
@@ -189,13 +189,15 @@ impl App {
         // A row or a pill dragged: where it would land in the sidebar, in
         // the color of a group it would join (its name beside the pointer,
         // and where it would land in the title bar, are `tab_drag_view`'s).
-        let drag = self.sidebar.drag.map(|(dragged, to)| {
+        // One from another window shows where it would land here.
+        let incoming = self.drag_over_here().map(|o| (None, Some(o.to)));
+        let drag = self.sidebar.drag.map(|(dragged, to)| (rows.iter().position(|r| r.id == dragged), to)).or(incoming).map(|(row, to)| {
             let (onto, gap) = match to {
                 Some(tab_sidebar::Drop::Into(g)) => (rows.iter().position(|r| r.id == RowId::Group(g)), None),
                 Some(tab_sidebar::Drop::Gap { at, group }) => (None, Some((at, group.and_then(|g| self.groups.get(g)).map(|g| g.rgb())))),
                 _ => (None, None),
             };
-            ui::SidebarDrag { row: rows.iter().position(|r| r.id == dragged), onto, gap }
+            ui::SidebarDrag { row, onto, gap }
         });
         let out = self.sidebar.out(Instant::now(), self.efficient());
         self.sidebar.rows = rows;
@@ -309,7 +311,7 @@ impl App {
     }
 
     /// The tab of row `row`, by its place in the title bar.
-    fn tab_of(&self, row: RowId) -> Option<usize> {
+    pub(super) fn tab_of(&self, row: RowId) -> Option<usize> {
         match row {
             RowId::Tab(id) | RowId::Pane(id, _) => self.tabs.iter().position(|t| t.id == id),
             RowId::Group(_) => None,
@@ -463,7 +465,7 @@ impl App {
     /// A menu item's words (`tab_sidebar::words`), the theme a group wears
     /// now marked ✓ in its list of themes.
     fn menu_words(&self, m: &tab_sidebar::Menu, item: MenuItem) -> String {
-        let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+        let themes = crate::looks::ids(self.user_config());
         let address = self.tab_of(m.row).and_then(|i| self.tab_address(i)).map(|a| a.shown()).unwrap_or_default();
         let words = tab_sidebar::words(item, &self.groups, m.many, &themes, &address);
         let worn = match (item, m.row) {
@@ -596,15 +598,24 @@ impl App {
             (MenuItem::Color(c), RowId::Group(id), _) => self.groups.recolor(id, c),
             // Its themes, in the menu's place, the keys on the one it wears.
             (MenuItem::Theme, RowId::Group(id), _) => {
-                let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+                let themes = crate::looks::ids(self.user_config());
                 let current = self.groups.get(id).and_then(|g| g.theme.as_ref()).and_then(|t| themes.iter().position(|x| x == t));
                 self.sidebar.menu = Some(tab_sidebar::theme_menu(id, themes.len(), current));
                 self.request_redraw();
                 return;
             }
             (MenuItem::GroupTheme(k), RowId::Group(id), _) => {
-                let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+                let themes = crate::looks::ids(self.user_config());
                 self.set_group_theme(id, k.and_then(|k| themes.get(k).cloned()));
+            }
+            // Into a window of its own, which comes in front.
+            (MenuItem::NewWindow, RowId::Group(id), _) => {
+                self.move_to_new_window(el, crate::tab_groups::Moving::Group(id));
+                return;
+            }
+            (MenuItem::NewWindow, _, Some(i)) => {
+                self.move_to_new_window(el, crate::tab_groups::Moving::Tab(i));
+                return;
             }
             (MenuItem::UngroupAll, RowId::Group(id), _) => self.regroup(|groups, tabs| groups.ungroup(tabs, id)),
             (MenuItem::CloseGroup, RowId::Group(id), _) => self.close_group(id, el),
@@ -923,7 +934,13 @@ impl App {
             self.sidebar.menu = None;
             self.sidebar.drag = Some((row, None));
         }
-        let to = self.drop_under(p);
+        // Well past the window's edge, it's torn out: into another of
+        // Flow's windows, or one of its own (`tear_out`).
+        let (to, over) = match (self.sidebar.drag, self.tears_out(self.mouse_raw)) {
+            (Some((row, _)), true) => self.drop_elsewhere(self.mouse_raw, row),
+            _ => (self.drop_under(p), None),
+        };
+        self.set_drag_over(over);
         if let Some(drag) = self.sidebar.drag.as_mut() {
             drag.1 = to;
         }
@@ -945,6 +962,16 @@ impl App {
                 return tab_sidebar::bar_drop(&self.listed(), id, over, part);
             }
         }
+        let (over, part) = self.sidebar_row_under(p)?;
+        let group_of = |id: u64| self.tabs.iter().find(|t| t.id == id).and_then(|t| t.group);
+        tab_sidebar::drop_at(&self.sidebar.rows, group_of, dragged, over, part)
+    }
+
+    /// The sidebar's row under `p` while it's out and the pointer's over
+    /// its card, and how far down it, by its rows as the frame drew them:
+    /// above the first shown is the first's top, below the last its foot
+    /// (past every row where that's the last).
+    pub(super) fn sidebar_row_under(&self, p: (f32, f32)) -> Option<(usize, f32)> {
         let card = self.rect_of(Hit::SidebarCard).filter(|_| self.sidebar.is_open())?;
         if p.0 < card.x || p.0 > card.x + card.w {
             return None;
@@ -964,15 +991,14 @@ impl App {
                 }
             }
         };
-        let group_of = |id: u64| self.tabs.iter().find(|t| t.id == id).and_then(|t| t.group);
-        tab_sidebar::drop_at(rows, group_of, dragged, over, part)
+        Some((over, part))
     }
 
     /// The title bar's pill under window x `x` (pixels), and how far across
     /// it, as the frame last drew them: the gap halfway to the next counts
     /// as the pill's edge, left of the first is its start, and right of the
     /// last past every pill.
-    fn pill_under(&self, x: f32) -> Option<(usize, f32)> {
+    pub(super) fn pill_under(&self, x: f32) -> Option<(usize, f32)> {
         let pills = self.pills.as_slice();
         if pills.len() != self.tabs.len() {
             return None;
@@ -994,15 +1020,20 @@ impl App {
     /// show it: the tab's pill dimmed, where in the bar it would land, and
     /// its name, or the group's, beside the pointer.
     pub(super) fn tab_drag_view(&self) -> Option<ui::TabDrag> {
+        // From another of Flow's windows: where it would land here.
+        if let Some(over) = self.drag_over_here() {
+            let bar = match over.to {
+                tab_sidebar::Drop::Bar { at, group } => Some((at, group.and_then(|g| self.groups.get(g)).map(|g| g.rgb()))),
+                _ => None,
+            };
+            return Some(ui::TabDrag { tab: None, bar, name: over.name.clone() });
+        }
         let (dragged, to) = self.sidebar.drag?;
         let tab = match dragged {
             RowId::Tab(_) => self.tab_of(dragged),
             _ => None,
         };
-        let name = match dragged {
-            RowId::Group(g) => self.groups.get(g).map(|g| g.name.clone()).unwrap_or_default(),
-            _ => tab.and_then(|i| self.tab_labels().get(i).map(|l| l.label.clone())).unwrap_or_default(),
-        };
+        let name = self.drag_name(dragged);
         let bar = match to {
             Some(tab_sidebar::Drop::Bar { at, group }) => Some((at, group.and_then(|g| self.groups.get(g)).map(|g| g.rgb()))),
             _ => None,
@@ -1010,12 +1041,37 @@ impl App {
         Some(ui::TabDrag { tab, bar, name })
     }
 
+    /// What's dragged as its name shows beside the pointer: a group's name,
+    /// or a tab's label.
+    pub(super) fn drag_name(&self, dragged: RowId) -> String {
+        match dragged {
+            RowId::Group(g) => self.groups.get(g).map(|g| g.name.clone()).unwrap_or_default(),
+            _ => self.tab_of(dragged).and_then(|i| self.tab_labels().get(i).map(|l| l.label.clone())).unwrap_or_default(),
+        }
+    }
+
     /// The pointer let go with a pill or a row pressed: what's dragged
-    /// lands where it showed it would (nowhere shown, it stays); a group's
-    /// header pressed and let go without a drag folds, as its click does.
-    pub(super) fn sidebar_row_let_go(&mut self) {
+    /// lands where it showed it would (nowhere shown, it stays): over
+    /// another of Flow's windows, in among its tabs; torn out, in a window
+    /// of its own. A group's header pressed and let go without a drag
+    /// folds, as its click does.
+    pub(super) fn sidebar_row_let_go(&mut self, el: &ActiveEventLoop) {
         let pressed = self.sidebar.pressed.take();
-        match self.sidebar.drag.take() {
+        let over = self.drag_over.take();
+        if let Some(o) = &over {
+            self.in_window(o.window, |app| app.request_redraw());
+        }
+        match (self.sidebar.drag.take(), over) {
+            (Some((row, _)), Some(o)) => self.drop_into_window(el, row, o.window, o.to),
+            (Some((row, Some(tab_sidebar::Drop::NewWindow))), None) => self.tear_out(el, row),
+            (drag, _) => self.let_go_here(drag, pressed),
+        }
+        self.request_redraw();
+    }
+
+    /// `sidebar_row_let_go` within the window.
+    fn let_go_here(&mut self, drag: Option<(RowId, Option<tab_sidebar::Drop>)>, pressed: Option<(RowId, (f32, f32))>) {
+        match drag {
             Some((row, Some(to))) => self.drop_sidebar_row(row, to),
             Some(_) => {}
             None => {

@@ -193,7 +193,9 @@ much the same on Windows, macOS and Linux?**
   stays pinned beside the terminal. It says what each tab is doing at a
   glance (a build's progress, the command running, where a server
   listens, how the last one ended, the git branch), and tabs drag into
-  groups and out, there or in the title bar.
+  groups and out, there or in the title bar. Drag one out of the window
+  and it opens in a [window of its own](docs/manual/terminal.md#windows),
+  still running, or into another Flow window's tabs.
 - **One Flow on all three systems,** as far as each one allows: the same
   features, settings and config file, with `Ctrl+Shift` where the Mac
   has `⌘`.

@@ -52,6 +52,8 @@ mod server_ask;
 mod servers;
 mod sidebar;
 mod tab_names;
+mod tear_out;
+mod windows;
 use crate::shell::{BashFlavor, ShellProfile};
 use crate::ui::{self, AiPanel, CardStatus, Entry, Hit, HistoryPanel, KeyDialog, Layout, ModelAsk, Preedit, Rect, SettingsView, ToolCard, View};
 use crate::{secrets, Platform, APP_NAME};
@@ -315,6 +317,8 @@ enum CloseOf {
     Pane(SessionId),
     /// Several tabs picked in the sidebar, by a key made of their ids.
     Tabs(u64),
+    /// A window and every tab in it.
+    Window(WindowId),
 }
 
 /// The tab ids handed out so far.
@@ -344,6 +348,9 @@ struct HotkeyHeld {
     name: String,
     failed: bool,
     dropped: bool,
+    /// The window dropped down, or last dropped: the hotkey's own while
+    /// it's down, the others ordinary windows.
+    window: Option<WindowId>,
     /// Where the window drops to (its origin), while it's dropped down.
     down_at: Option<(i32, i32)>,
     /// The window sliding down, or up and away.
@@ -518,6 +525,8 @@ struct SnapshotPlan {
     helpers_typed: bool,
     /// The sidebar's stage's tabs are open: where the first of them is.
     sidebar_from: Option<usize>,
+    /// The tear-out's stage's tabs are open: where the first of them is.
+    tear_from: Option<usize>,
 }
 
 /// A command that ran at least this long (seconds) gets the big splash when it's done.
@@ -612,6 +621,9 @@ const SIDEBAR_STAGE: u8 = 64;
 /// Before it, a tab of the assistant's own pane and two helpers' beside
 /// the user's, their cards in the panel (`helpers.png`).
 const HELPERS_STAGE: u8 = 63;
+/// After the sidebar, two windows side by side, a tab torn out of the
+/// first on its way into the second (`tear-out.png`).
+const TEAR_STAGE: u8 = 65;
 /// Then a tab in a theme of its own, the Teletype, with the new-tab picker
 /// open over it, as `new-tab.png`.
 const NEW_TAB_STAGE: u8 = 39;
@@ -669,12 +681,24 @@ pub struct App {
     start_profile: usize,
     /// The new-tab shell picker under +, with its highlighted shell, while open.
     tab_picker: Option<ui::TabPicker>,
-    /// The user's own config while the tab in front wears a theme of its own
-    /// (`config` then wears it): what Settings shows and what's saved.
-    base: Option<Config>,
-    /// The tab whose look `config` wears over `base`, by its session; none
+    /// The user's own config, every window's: what's saved, and what each
+    /// window's `config` wears its tab in front's look over. Changes made in
+    /// a window's `config` come here at [`App::keep_worn`] (on saving, and
+    /// as Flow leaves that window); `App::user_config` reads it as it
+    /// stands, those changes and all.
+    user: Config,
+    /// Goes up each time `user` changes, so a window that wore an older one
+    /// wears it afresh (`worn_gen`).
+    user_gen: u64,
+    /// The tab whose look `config` wears over `user`, by its session; none
     /// while `config` is the user's own (Settings on new tabs').
     worn_for: Option<(u64, u64)>,
+    /// `config` as it was put on, to tell whether anything has changed it
+    /// since (Settings, the font size's keys), and so must be kept; none
+    /// before the window first wears one.
+    worn_as: Option<Config>,
+    /// The `user_gen` that `config` was worn from.
+    worn_gen: u64,
     /// The tab in front's panes behind its pane in front, by their ids:
     /// what each draws with (`App::see_pane_looks`).
     pane_looks: HashMap<u64, PaneLook>,
@@ -1004,6 +1028,36 @@ pub struct App {
     proxy: EventLoopProxy<UserEvent>,
     /// What screen readers are told (`crate::access`); none for snapshots.
     reader: Option<Reader>,
+    /// Windows to close once the events being handled are done
+    /// (`App::close_windows`): a window whose last tab closed, or closed
+    /// itself, whose state the code that closed it may still be using.
+    closing: Vec<WindowId>,
+    /// Flow's other windows, each as it was when Flow last left it
+    /// (`windows::Win`, swapped in by `App::enter`). The fields above that
+    /// are each window's own are listed in `app/windows.rs`; the rest are
+    /// every window's.
+    parked: Vec<windows::Win>,
+    /// The window last in front, which the menus, the assistant, outside
+    /// apps and the hotkey go to.
+    front: Option<WindowId>,
+    /// The window Settings was last open in (`App::settings_here`).
+    settings_in: Option<WindowId>,
+    /// The window's title as last set (`App::title_window`).
+    titled: String,
+    /// Flow's windows, the one last in front first (`App::raise`), for
+    /// which one a tab torn out is over where they overlap.
+    stacking: Vec<WindowId>,
+    /// The system has closed one of Flow's windows itself, as winit closes
+    /// every one when the Mac quits Flow, before `exiting`: a window given
+    /// the keys then wasn't brought forward, so `front` stays the one the
+    /// user had in front, which `tabs.json` keeps first.
+    going: bool,
+    /// A tab or group dragged from one window over another's title bar or
+    /// pinned sidebar (`tear_out`).
+    drag_over: Option<tear_out::DragOver>,
+    /// On Wayland, a tab or group let go outside its window, waiting for
+    /// another to take it (`tear_out`).
+    tear_wait: Option<tear_out::TearWait>,
 }
 
 /// A screen reader's view of Flow: AccessKit's adapter for the window,
@@ -1108,8 +1162,11 @@ impl App {
             active: 0,
             start_profile,
             tab_picker: None,
-            base: None,
+            user: config.clone(),
+            user_gen: 0,
             worn_for: None,
+            worn_as: None,
+            worn_gen: 0,
             pane_looks: HashMap::new(),
             resources: Resources::default(),
             branches: crate::git_branch::Branches::default(),
@@ -1196,6 +1253,7 @@ impl App {
                 helpers_from: None,
                 helpers_typed: false,
                 sidebar_from: None,
+                tear_from: None,
             }),
             fixed_step: None,
             flow_time: 0.0,
@@ -1282,6 +1340,15 @@ impl App {
             windowing_logo: None,
             proxy,
             reader: None,
+            closing: Vec::new(),
+            parked: Vec::new(),
+            front: None,
+            settings_in: None,
+            titled: String::new(),
+            stacking: Vec::new(),
+            going: false,
+            drag_over: None,
+            tear_wait: None,
         }
     }
 
@@ -1290,14 +1357,80 @@ impl App {
         self.carry_on_asked = Some(task);
     }
 
+    /// Flow's start: its first window, its first tabs, and what Flow does
+    /// once (the updater, the menus, the hotkey, outside apps).
     fn create_window(&mut self, el: &ActiveEventLoop) -> anyhow::Result<()> {
-        let attrs = Window::default_attributes()
+        // The windows Flow had as it last quit: the first comes back to its
+        // size and place, whether or not its tabs do.
+        let kept = self.kept_at_start();
+        let (size, place, maximized) = self.window_as_kept(kept.as_ref().and_then(|k| k.window), el);
+        self.open_window(el, size, place)?;
+        if maximized {
+            if let Some(w) = &self.window {
+                w.set_maximized(true);
+            }
+        }
+        self.front = self.here();
+        // Read at once rather than on a thread, so that on battery the first
+        // tab's start screen is typed and heard as efficient mode has it.
+        if self.snapshot.is_none() && self.config.ui.efficient_on_battery {
+            self.power_asked = Some(Instant::now());
+            self.power_read(self.platform.power());
+        }
+        let others = self.open_first_tabs(kept.as_ref());
+        // A guest leaves the restart's start, the task to carry on, the
+        // updates and the apps to the Flow already running.
+        let own = !self.guest();
+        if self.snapshot.is_none() {
+            // Flow has started: whatever was to start it after a restart
+            // has done its work.
+            if own {
+                self.platform.start_once(false);
+                self.offer_carry_on();
+            }
+            self.window_opened();
+            self.open_kept_windows(el, others);
+            // Dev builds would offer to "update" to the last release, so only
+            // release builds check (FLOW_UPDATER=1 forces it for testing),
+            // and only they keep the games an older Flow carried. Flow
+            // itself updates only in a build made as one of its releases
+            // (`version::UPDATES`), never a fork's or a plain cargo build's.
+            let forced = std::env::var("FLOW_UPDATER").as_deref() == Ok("1");
+            if own && (!cfg!(debug_assertions) || forced) {
+                self.keep_carried_apps();
+                if !crate::version::updater_on(crate::version::UPDATES, cfg!(debug_assertions), forced) {
+                    log::info!("updater off: this build wasn't made as one of Flow's releases (FLOW_UPDATES)");
+                } else if self.platform.updater_init(self.waker.clone()) {
+                    self.start_update_checks();
+                }
+                self.check_apps(true, false);
+            }
+            if own {
+                self.remind_of_apps();
+            }
+            self.install_menus();
+            self.follow_hotkey();
+            self.follow_outside();
+            self.read_servers();
+        }
+        Ok(())
+    }
+
+    /// Makes a window for the state being handled (a new one's, or Flow's
+    /// first), `size` in points and at `place` on the screen where given,
+    /// hidden until `window_opened` shows it: its controls, its screen
+    /// readers' adapter and its renderer.
+    fn open_window(&mut self, el: &ActiveEventLoop, size: (f64, f64), place: Option<PhysicalPosition<i32>>) -> anyhow::Result<()> {
+        let mut attrs = Window::default_attributes()
             .with_title(APP_NAME)
-            .with_inner_size(LogicalSize::new(self.config.window.width, self.config.window.height))
+            .with_inner_size(LogicalSize::new(size.0, size.1))
             .with_min_inner_size(LogicalSize::new(MIN_WINDOW.0, MIN_WINDOW.1))
             .with_transparent(true)
             .with_decorations(false)
             .with_visible(false);
+        if let Some(place) = place {
+            attrs = attrs.with_position(place);
+        }
         let window = Arc::new(el.create_window(self.platform.window_attributes(attrs))?);
         self.scale = window.scale_factor() as f32;
         self.platform.apply_backdrop(&window, &self.config.fx.backdrop);
@@ -1322,62 +1455,27 @@ impl App {
         self.window = Some(window);
         self.refresh_fonts();
         self.relayout();
-        // Read at once rather than on a thread, so that on battery the first
-        // tab's start screen is typed and heard as efficient mode has it.
-        if self.snapshot.is_none() && self.config.ui.efficient_on_battery {
-            self.power_asked = Some(Instant::now());
-            self.power_read(self.platform.power());
-        }
-        self.open_first_tabs();
-        // A guest leaves the restart's start, the task to carry on, the
-        // updates and the apps to the Flow already running.
-        let own = !self.guest();
-        if self.snapshot.is_none() {
-            // Flow has started: whatever was to start it after a restart
-            // has done its work.
-            if own {
-                self.platform.start_once(false);
-                self.offer_carry_on();
-            }
-            // Without a GPU the liquid and the CRT hold still; say why.
-            if self.software() && (self.liquid_on() || self.crt_look().strength > 0.0) {
-                self.show_toast(t("toast.software"));
-            }
-            // Windows sends no paint requests to hidden windows, so draw the
-            // first frame directly and then show the window. macOS turns
-            // this one down, and it's drawn again once the window is seen
-            // (`WindowEvent::Occluded`).
-            self.draw_frame();
-            if let Some(w) = &self.window {
-                w.set_visible(true);
-            }
-            // Dev builds would offer to "update" to the last release, so only
-            // release builds check (FLOW_UPDATER=1 forces it for testing),
-            // and only they keep the games an older Flow carried. Flow
-            // itself updates only in a build made as one of its releases
-            // (`version::UPDATES`), never a fork's or a plain cargo build's.
-            let forced = std::env::var("FLOW_UPDATER").as_deref() == Ok("1");
-            if own && (!cfg!(debug_assertions) || forced) {
-                self.keep_carried_apps();
-                if !crate::version::updater_on(crate::version::UPDATES, cfg!(debug_assertions), forced) {
-                    log::info!("updater off: this build wasn't made as one of Flow's releases (FLOW_UPDATES)");
-                } else if self.platform.updater_init(self.waker.clone()) {
-                    self.start_update_checks();
-                }
-                self.check_apps(true, false);
-            }
-            if own {
-                self.remind_of_apps();
-            }
-            self.install_menus();
-            self.follow_hotkey();
-            self.follow_on_top();
-            self.follow_sidebar_pin();
-            self.relayout();
-            self.follow_outside();
-            self.read_servers();
-        }
         Ok(())
+    }
+
+    /// A window made, its tabs open: its first frame, then shown, on top
+    /// where Settings says and its sidebar out where pinned.
+    fn window_opened(&mut self) {
+        // Without a GPU the liquid and the CRT hold still; say why.
+        if self.software() && (self.liquid_on() || self.crt_look().strength > 0.0) {
+            self.show_toast(t("toast.software"));
+        }
+        // Windows sends no paint requests to hidden windows, so draw the
+        // first frame directly and then show the window. macOS turns
+        // this one down, and it's drawn again once the window is seen
+        // (`WindowEvent::Occluded`).
+        self.draw_frame();
+        if let Some(w) = &self.window {
+            w.set_visible(true);
+        }
+        self.follow_on_top();
+        self.follow_sidebar_pin();
+        self.relayout();
     }
 
     /// The menu bar, in the language in use.
@@ -1409,8 +1507,9 @@ impl App {
         self.tabs.get(self.active).map(|t| t.session())
     }
 
+    /// Session `id`, in whichever window holds it.
     fn session_by_id(&self, id: SessionId) -> Option<&Session> {
-        self.tabs.iter().flat_map(|t| &t.panes).map(|p| &p.session).find(|s| s.id == id)
+        self.all_tabs().flat_map(|t| &t.panes).map(|p| &p.session).find(|s| s.id == id)
     }
 
     fn cell(&self) -> (f32, f32) {
@@ -1810,7 +1909,7 @@ impl App {
     /// pane's half) rather than the window's.
     fn open_tab_sized(&mut self, idx: usize, look: Option<String>, own: Option<serde_json::Value>, cwd: Option<std::path::PathBuf>, grid: Option<GridSize>) {
         self.tab_picker = None;
-        let base = self.base.clone().unwrap_or_else(|| self.config.clone());
+        let base = self.user_config().clone();
         let look = look.filter(|id| *id != base.ui.look || own.is_some());
         let worn = tab_wearing(&base, look.as_deref(), own.as_ref());
         let tab_config = worn.as_ref().unwrap_or(&base);
@@ -1832,7 +1931,7 @@ impl App {
         // Efficient mode shows a start screen at once.
         let (start, baud) = (self.start_screen(in_use, &profile.label, grid.cols), if self.efficient() { 0 } else { in_use.baud() });
         let ink = tab_config.colors.ink();
-        match Session::launch(id, profile.clone(), grid, cell, self.config.shell.scrollback, cwd, self.waker.clone()) {
+        match Session::launch(id, profile.clone(), grid, cell, self.config.shell.scrollback, cwd, self.waker.of_session()) {
             Ok(mut session) => {
                 session.set_cursor_style(self.config.cursor.style());
                 session.set_ink(ink);
@@ -1915,7 +2014,7 @@ impl App {
 
     /// A new tab with the shell and the theme the picker has chosen.
     fn open_picked(&mut self, picker: ui::TabPicker) {
-        let look = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config)).get(picker.theme).cloned();
+        let look = crate::looks::ids(self.user_config()).get(picker.theme).cloned();
         self.open_tab_in(picker.shell, look);
     }
 
@@ -2051,28 +2150,55 @@ impl App {
         false
     }
 
-    /// Whether every pane of every tab but session `asking`'s waits at its
-    /// prompt ([`others_wait`]).
+    /// Whether every pane of every tab of every window but session
+    /// `asking`'s waits at its prompt ([`others_wait`]).
     fn panes_wait_but(&self, asking: Option<SessionId>) -> bool {
-        others_wait(self.tabs.iter().flat_map(|t| &t.panes).map(|p| (p.session.id, p.session.at_prompt())), asking)
+        others_wait(self.all_tabs().flat_map(|t| &t.panes).map(|p| (p.session.id, p.session.at_prompt())), asking)
     }
 
     /// Starts Flow afresh without quitting it: every tab closes, ending what
     /// runs in it, config.toml is read again, and each opens again, with its
     /// shell, its theme and its folder, the one in front in front, greeting
-    /// as at launch, with the startup logo and a theme's start screen. The
-    /// window, the assistant's conversation and the command history stay.
+    /// as at launch, with the startup logo and a theme's start screen, each
+    /// in the window it was in. The windows, the assistant's conversation
+    /// and the command history stay.
     /// Once an update has put a new Flow in place of this one (Linux's
     /// updater, or apt for a .deb's), that one starts instead, with the same
     /// tabs, and this one quits, since restarting here would only run the old
     /// one again.
     fn restart(&mut self) {
-        self.close_settings();
+        self.each_window(|app| app.close_settings());
         if self.platform.replaced() && !self.guest() && self.hand_over() {
             return;
         }
-        self.keep_worn();
-        let kept = self.open_tabs();
+        let mut kept = Vec::new();
+        self.each_window(|app| {
+            app.keep_worn();
+            kept.push((app.here(), app.window_tabs()));
+            app.close_for_restart();
+        });
+        match Config::reread() {
+            Ok(config) => self.follow_config(config),
+            Err(error) => {
+                log::warn!("could not read the config again: {error}");
+                self.show_toast(tf("toast.config_kept", &[("error", &error)]));
+            }
+        }
+        for (id, tabs) in kept {
+            let Some(id) = id else { continue };
+            self.in_window(id, |app| {
+                if !app.reopen(&tabs) {
+                    // FLOW_SHELL picked this launch's first tab; otherwise
+                    // it's Settings' default shell, as at a start.
+                    let first = if std::env::var_os("FLOW_SHELL").is_some() { app.start_profile } else { app.default_profile() };
+                    app.open_tab(first);
+                }
+            });
+        }
+    }
+
+    /// For Restart: this window's tabs end, and what showed over them goes.
+    fn close_for_restart(&mut self) {
         self.about = None;
         self.help = None;
         self.history_panel = None;
@@ -2098,24 +2224,25 @@ impl App {
         self.fan_air_at = None;
         self.drive_at = None;
         self.rain_at = None;
-        match Config::reread() {
-            Ok(config) => self.follow_config(config),
-            Err(error) => {
-                log::warn!("could not read the config again: {error}");
-                self.show_toast(tf("toast.config_kept", &[("error", &error)]));
-            }
-        }
-        if !self.reopen(&kept) {
-            // FLOW_SHELL picked this launch's first tab; otherwise it's
-            // Settings' default shell, as at a start.
-            let first = if std::env::var_os("FLOW_SHELL").is_some() { self.start_profile } else { self.default_profile() };
-            self.open_tab(first);
-        }
     }
 
-    /// The tabs as they stand, to open again: each one's shell, theme and
-    /// folder, in their order, and the one in front.
-    fn open_tabs(&self) -> crate::config::OpenTabs {
+    /// Every window's tabs as they stand, to open again, the window last in
+    /// front first (`window_tabs`); none of a window closing.
+    fn open_tabs(&mut self) -> crate::config::OpenTabs {
+        self.enter_front();
+        let mut windows = Vec::new();
+        self.each_window(|app| {
+            if !app.closing_here() {
+                windows.push(app.window_tabs());
+            }
+        });
+        crate::config::OpenTabs::of_windows(windows, false)
+    }
+
+    /// This window's tabs as they stand, to open again: each one's shell,
+    /// theme and folder, in their order, the one in front, and the
+    /// window's size and place (`window_kept`).
+    fn window_tabs(&self) -> crate::config::OpenWindowTabs {
         let groups = self.groups.all();
         let tabs = self
             .tabs
@@ -2152,7 +2279,7 @@ impl App {
             })
             .collect();
         let groups = groups.iter().map(|g| crate::config::OpenGroup { name: g.name.clone(), color: g.color_name().to_string(), folded: g.folded, theme: g.theme.clone() }).collect();
-        crate::config::OpenTabs { tabs, groups, active: self.active, restart: false }
+        crate::config::OpenWindowTabs { tabs, groups, active: self.active, window: self.window_kept() }
     }
 
     /// Opens `kept`'s tabs again, each with its shell (by its label too,
@@ -2160,11 +2287,11 @@ impl App {
     /// theme (none where that's gone) and its folder (its shell's own start
     /// where that's gone), and brings its front one to the front. False,
     /// opening nothing, where it holds none.
-    fn reopen(&mut self, kept: &crate::config::OpenTabs) -> bool {
+    fn reopen(&mut self, kept: &crate::config::OpenWindowTabs) -> bool {
         if kept.tabs.is_empty() {
             return false;
         }
-        let looks = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+        let looks = crate::looks::ids(self.user_config());
         let first = self.tabs.len();
         // Each tab's group, by its place among those kept (none past their
         // end), each group's tabs together, and each group made again as
@@ -2230,25 +2357,38 @@ impl App {
         true
     }
 
-    /// The first tabs at a start: those open when Flow last quit, where
-    /// Settings' Reopen tabs at start says (or a Flow handing over to this
-    /// one asked), else one of the shell FLOW_SHELL or Settings picked.
-    /// FLOW_SHELL and snapshots open that one alone.
-    fn open_first_tabs(&mut self) {
+    /// What `tabs.json` kept as Flow last quit, where a start reads it:
+    /// not for snapshots, a guest, or FLOW_SHELL's one tab.
+    fn kept_at_start(&self) -> Option<crate::config::OpenTabs> {
+        if self.snapshot.is_some() || self.guest() || std::env::var_os("FLOW_SHELL").is_some() {
+            return None;
+        }
+        let mut kept = crate::config::OpenTabs::load();
+        if self.glass_from_before {
+            kept.bring_glass_up();
+        }
+        Some(kept)
+    }
+
+    /// The first tabs at a start: those open in the window last in front
+    /// when Flow last quit, where Settings' Reopen tabs at start says (or a
+    /// Flow handing over to this one asked), else one of the shell
+    /// FLOW_SHELL or Settings picked; and Flow's other windows then, to
+    /// open once this one shows. FLOW_SHELL and snapshots open that one
+    /// tab alone.
+    fn open_first_tabs(&mut self, kept: Option<&crate::config::OpenTabs>) -> Vec<crate::config::OpenWindowTabs> {
         // A guest's one tab, for its command, and none of the saved ones.
         if self.guest() && self.open_guest_tab() {
-            return;
+            return Vec::new();
         }
-        if self.snapshot.is_none() && !self.guest() && std::env::var_os("FLOW_SHELL").is_none() {
-            let mut kept = crate::config::OpenTabs::load();
-            if self.glass_from_before {
-                kept.bring_glass_up();
-            }
-            if (self.config.shell.reopen_tabs || kept.restart) && self.reopen(&kept) {
-                return;
+        if let Some(kept) = kept.filter(|k| self.config.shell.reopen_tabs || k.restart) {
+            let mut windows = kept.every_window().into_iter();
+            if windows.next().is_some_and(|first| self.reopen(&first)) {
+                return windows.collect();
             }
         }
         self.open_tab(self.start_profile);
+        Vec::new()
     }
 
     /// Starts the new Flow an update put in place of this one, with this
@@ -2265,9 +2405,11 @@ impl App {
     /// sound's volume, the screen's refresh, the assistant.
     fn follow_config(&mut self, config: Config) {
         // The config read anew is the user's; a tab's own theme goes on again
-        // from it.
-        self.base = None;
+        // from it, in every window.
+        self.user = config.clone();
+        self.user_gen += 1;
         self.worn_for = None;
+        self.worn_as = None;
         let (provider, auto) = (self.config.ai.provider(), config.ai.auto_mode);
         let language = config.ui.language != self.config.ui.language;
         if config.ui.efficient_on_battery != self.config.ui.efficient_on_battery {
@@ -2285,23 +2427,35 @@ impl App {
             self.install_menus();
         }
         self.sound.set_volume(self.config.sound.volume);
-        if let Some(r) = self.renderer.as_mut() {
-            r.set_vsync(self.config.window.vsync);
-        }
-        if let Some(w) = &self.window {
-            self.platform.set_option_as_meta(w, self.config.shell.option_as_meta);
-        }
         self.ai.auto_mode = auto;
         match self.config.ai.provider() {
             p if p != provider => self.set_provider(p),
             _ => self.agent.configure(self.agent_settings()),
         }
         self.follow_hotkey();
-        self.follow_on_top();
-        self.follow_sidebar_pin();
+        self.follow_window_settings();
         self.relayout();
         self.follow_outside();
         self.follow_servers();
+        // The other windows wear it now too.
+        self.each_other_window(|app| {
+            app.fit_look();
+            app.request_redraw();
+        });
+    }
+
+    /// What a window takes on of the user's config besides the look it
+    /// wears: the screen's refresh, Option as Meta, staying on top and the
+    /// tab sidebar's pin. Each window does, when that config changes.
+    fn follow_window_settings(&mut self) {
+        if let Some(r) = self.renderer.as_mut() {
+            r.set_vsync(self.config.window.vsync);
+        }
+        if let Some(w) = &self.window {
+            self.platform.set_option_as_meta(w, self.config.shell.option_as_meta);
+        }
+        self.follow_on_top();
+        self.follow_sidebar_pin();
     }
 
     /// ⌘W: closes the pane in front of a split tab, else the tab.
@@ -2416,8 +2570,9 @@ impl App {
         self.job_lost(id);
         // A group goes with its last tab.
         self.groups.settle(&mut self.tabs);
+        // Its window goes with its last tab, and Flow with its last window.
         if self.tabs.is_empty() {
-            el.exit();
+            self.close_window(el);
             return;
         }
         if i < self.active || self.active >= self.tabs.len() {
@@ -2444,7 +2599,7 @@ impl App {
             .into_iter()
             .zip(&self.tabs)
             .map(|(label, tab)| {
-                let user = self.base.as_ref().unwrap_or(&self.config);
+                let user = self.user_config();
                 let label = match tab.look.as_ref().filter(|id| **id != user.ui.look && tab.name.is_none()) {
                     Some(id) => format!("{label} · {}", crate::looks::name(id)),
                     None => label,
@@ -2575,10 +2730,7 @@ impl App {
                 self.history_panel = None;
                 self.toggle_settings();
             }
-            Command::Quit => {
-                self.close_settings();
-                el.exit();
-            }
+            Command::Quit => self.quit(el),
             // The Mac's Flow → Restart Flow, and Shell → Restart Tab, which
             // carries ⇧⌘B.
             Command::Restart => self.restart_by_key(),
@@ -2586,6 +2738,8 @@ impl App {
             Command::RenameTab => self.rename_tab(self.active),
             Command::NewGroup => self.new_group(),
             Command::TabSidebar => self.toggle_sidebar(),
+            Command::NewWindow => self.new_window_by_key(el),
+            Command::MoveTabToNewWindow => self.move_to_new_window(el, crate::tab_groups::Moving::Tab(self.active)),
             Command::Copy => {
                 self.copy_selection();
             }
@@ -3217,7 +3371,7 @@ impl App {
         // The new-tab picker: ↑↓ choose in a list, ←→ between the shells and
         // the themes, Enter opens, anything else closes it.
         if let Some(mut picker) = self.tab_picker.clone() {
-            let n = if picker.in_themes { crate::looks::ids(self.base.as_ref().unwrap_or(&self.config)).len() } else { self.profiles.len() }.max(1);
+            let n = if picker.in_themes { crate::looks::ids(self.user_config()).len() } else { self.profiles.len() }.max(1);
             let chosen = if picker.in_themes { &mut picker.theme } else { &mut picker.shell };
             match &event.logical_key {
                 Key::Named(NamedKey::ArrowDown) => *chosen = (*chosen + 1) % n,
@@ -3251,6 +3405,7 @@ impl App {
         if self.sidebar.drag.is_some() && matches!(event.logical_key, Key::Named(NamedKey::Escape)) {
             self.sidebar.drag = None;
             self.sidebar.pressed = None;
+            self.set_drag_over(None);
             self.request_redraw();
             return;
         }
@@ -4645,11 +4800,14 @@ impl App {
         Some(id)
     }
 
-    /// Closes the pane with session `id`, wherever it is.
+    /// Closes the pane with session `id`, wherever it is, in whichever
+    /// window.
     fn close_pane_of(&mut self, id: SessionId) {
-        if let Some(i) = self.tabs.iter().position(|t| t.panes.len() > 1 && t.panes.iter().any(|p| p.session.id == id)) {
-            self.close_pane(i, id);
-        }
+        self.in_window_of(id, |app| {
+            if let Some(i) = app.tabs.iter().position(|t| t.panes.len() > 1 && t.panes.iter().any(|p| p.session.id == id)) {
+                app.close_pane(i, id);
+            }
+        });
     }
 
     // ---- working on its own -----------------------------------------------
@@ -4732,7 +4890,7 @@ impl App {
             self.memory.journal.save_own(task, None);
         }
         self.agent.configure(self.agent_settings());
-        if matches!(why, OwnEnd::Time | OwnEnd::Tokens) && !self.focused {
+        if matches!(why, OwnEnd::Time | OwnEnd::Tokens) && !self.flow_focused() {
             self.notify_assistant(t(why.key()));
         }
         self.request_redraw();
@@ -4750,21 +4908,26 @@ impl App {
     /// the panel says what's asked, and with Flow behind other windows the
     /// system tells the user.
     fn ask_user_to_answer(&mut self, id: SessionId, question: crate::session::Question, line: &str) {
-        if let Some(i) = self.tabs.iter().position(|t| t.panes.iter().any(|p| p.session.id == id)) {
-            if i != self.active {
-                self.select_tab(i);
-            }
-        }
-        self.ai.focus = false;
         let said = match question {
             crate::session::Question::Password => t("own.password").to_string(),
             crate::session::Question::Answer => tf("ask.question", &[("question", &line)]),
         };
-        if !self.focused {
-            self.notify_assistant(&said);
-        }
+        // In the window that holds it.
+        let behind = !self.flow_focused();
+        self.in_window_of(id, |app| {
+            if let Some(i) = app.tabs.iter().position(|t| t.holds(id)) {
+                if i != app.active {
+                    app.select_tab(i);
+                }
+            }
+            app.ai.focus = false;
+            if behind {
+                app.notify_assistant(&said);
+            }
+            app.request_redraw();
+        });
         self.ai.entries.push(Entry::Notice(said));
-        self.request_redraw();
+        self.redraw_panels();
     }
 
     /// The system's notification that the assistant needs the user, under
@@ -5275,7 +5438,7 @@ impl App {
                                         card.detail.push_str(t(why.key()));
                                     }
                                 }
-                                if why.is_some() && !self.focused {
+                                if why.is_some() && !self.flow_focused() {
                                     self.notify_assistant(t("own.notify_asks"));
                                 }
                                 self.ai.awaiting = Some(entry);
@@ -5809,7 +5972,7 @@ impl App {
                         self.signals.pulse(self.to_uv(pos), Ring::Bloom);
                     }
                 }
-                if self.turn_tools >= 2 && self.turn_ok && !self.focused {
+                if self.turn_tools >= 2 && self.turn_ok && !self.flow_focused() {
                     self.cue(Cue::Chime);
                 }
             }
@@ -5986,6 +6149,8 @@ impl App {
                 // Flow's own drag of the corner keeps its arrow wherever the
                 // pointer goes.
                 _ if self.sizing_window.is_some() => CursorIcon::NwseResize,
+                // Torn out, it'll open a window of its own.
+                _ if matches!(self.sidebar.drag, Some((_, Some(crate::tab_sidebar::Drop::NewWindow)))) => CursorIcon::Copy,
                 _ if self.sidebar.drag.is_some() => CursorIcon::Grabbing,
                 _ if self.dragging_panel => CursorIcon::NsResize,
                 Some(ResizeDirection::East | ResizeDirection::West) => CursorIcon::EwResize,
@@ -6615,7 +6780,7 @@ impl App {
                 self.panel_edge_let_go();
             }
             if self.sidebar.pressed.is_some() {
-                self.sidebar_row_let_go();
+                self.sidebar_row_let_go(el);
             }
             if self.dragging_scrollbar.take().is_some() {
                 self.request_redraw();
@@ -6889,7 +7054,7 @@ impl App {
             }
             Hit::FrameBack => {
                 if let Some(w) = self.window.clone() {
-                    if self.hotkey.dropped {
+                    if self.dropped_here() {
                         self.put_away_window(&w);
                     } else {
                         self.platform.send_to_back(&w);
@@ -6943,7 +7108,7 @@ impl App {
                 self.tab_picker = match self.tab_picker {
                     Some(_) => None,
                     None => {
-                        let base = self.base.as_ref().unwrap_or(&self.config);
+                        let base = self.user_config();
                         let theme = crate::looks::ids(base).iter().position(|id| *id == base.ui.look).unwrap_or(0);
                         Some(ui::TabPicker { shell: self.default_profile(), theme, ..ui::TabPicker::default() })
                     }
@@ -6988,7 +7153,7 @@ impl App {
                     w.set_maximized(!w.is_maximized());
                 }
             }
-            Hit::Close => el.exit(),
+            Hit::Close => self.close_window_asking(el),
             Hit::Approve => self.resolve_approval(Approval::Run),
             Hit::CardRetry => {
                 if let Some(job) = self.tools.as_ref().and_then(|b| b.jobs.get(b.current)).map(|j| j.id.clone()) {
@@ -7877,10 +8042,10 @@ impl App {
         self.request_redraw();
     }
 
-    /// Whether a program runs in any tab, or a shell can't say it's at its
-    /// prompt, which a restart would end.
+    /// Whether a program runs in any tab of any window, or a shell can't
+    /// say it's at its prompt, which a restart would end.
     fn a_tab_is_busy(&self) -> bool {
-        self.tabs.iter().flat_map(|t| &t.panes).any(|p| p.session.at_prompt() != Some(true))
+        self.all_tabs().flat_map(|t| &t.panes).any(|p| p.session.at_prompt() != Some(true))
     }
 
     fn answer_update_ask(&mut self, automatic: bool) {
@@ -7942,17 +8107,22 @@ impl App {
     /// Types the update's command into its tab, and an app's hello into
     /// its own, once the shell there waits at its prompt.
     fn tend_update_tab(&mut self) {
-        Self::tend_typed_tab(&self.tabs, &mut self.update_tab);
-        Self::tend_typed_tab(&self.tabs, &mut self.hello_tab);
+        // Its tab may be in any window by now.
+        for typed in [&mut self.update_tab, &mut self.hello_tab] {
+            let mut tab = typed.take();
+            let mut tabs = self.tabs.iter().chain(self.parked.iter().flat_map(|w| w.tabs()));
+            Self::tend_typed_tab(&mut tabs, &mut tab);
+            *typed = tab;
+        }
     }
 
     /// Types `typed`'s command into its tab once the shell there waits at
     /// its prompt, or, where it can't say (it sends no marks, which a new
     /// shell's first prompt brings), once it's had `UPDATE_TAB_WAIT` to
     /// start; and forgets the tab once it's closed.
-    fn tend_typed_tab(tabs: &[Tab], typed: &mut Option<UpdateTab>) {
+    fn tend_typed_tab(tabs: &mut dyn Iterator<Item = &Tab>, typed: &mut Option<UpdateTab>) {
         let Some(update) = typed.as_mut() else { return };
-        let session = tabs.iter().flat_map(|t| t.panes.iter()).map(|p| &p.session).find(|s| s.id == update.session);
+        let session = tabs.flat_map(|t| t.panes.iter()).map(|p| &p.session).find(|s| s.id == update.session);
         let Some(session) = session else {
             *typed = None;
             return;
@@ -7970,18 +8140,25 @@ impl App {
     /// About's Show Its Tab: the tab apt runs in, in front, or where it's
     /// been closed, apt in a new one.
     fn show_update_tab(&mut self, command: String) {
-        let tab = self.update_tab.as_ref().and_then(|u| self.tabs.iter().position(|t| t.holds(u.session)).map(|i| (i, u.session)));
-        let Some((i, session)) = tab else {
+        let Some(session) = self.update_tab.as_ref().map(|u| u.session).filter(|&s| self.session_by_id(s).is_some()) else {
             self.run_update_in_tab(command);
             return;
         };
         self.about = None;
         self.close_settings();
-        self.select_tab(i);
-        if let Some(p) = self.tabs[i].panes.iter().position(|p| p.session.id == session) {
-            self.focus_pane(p);
-        }
         self.request_redraw();
+        // In whichever window holds it, brought forward.
+        self.in_window_of(session, |app| {
+            let Some(i) = app.tabs.iter().position(|t| t.holds(session)) else { return };
+            app.select_tab(i);
+            if let Some(p) = app.tabs[i].panes.iter().position(|p| p.session.id == session) {
+                app.focus_pane(p);
+            }
+            if let Some(w) = app.window.clone() {
+                app.bring_forward(&w);
+            }
+            app.request_redraw();
+        });
     }
 
     // ---- settings menu -------------------------------------------------------
@@ -8870,7 +9047,17 @@ impl App {
         // A snapshot's or a recording's config is made up, never the
         // user's to write over.
         if self.snapshot.is_none() {
-            self.base.as_ref().unwrap_or(&self.config).save();
+            self.user.save();
+        }
+    }
+
+    /// The user's own config as it stands: `config` itself while that's the
+    /// user's (no tab's look worn: Settings on new tabs', or no tab), with
+    /// any change made there not yet kept; else `user`.
+    fn user_config(&self) -> &Config {
+        match self.worn_for {
+            None => &self.config,
+            Some(_) => &self.user,
         }
     }
 
@@ -8879,29 +9066,41 @@ impl App {
     /// stands, where that changed (Settings on it, or the keys' font size),
     /// and the user's own config takes everything else (Flow's settings).
     fn keep_worn(&mut self) {
-        let Some(base) = self.base.as_ref() else { return };
-        // The pane it was worn for keeps it, in front of its tab or behind
-        // another by now (`Tab::put_in_front`).
-        let worn = self.worn_for.and_then(|(tab, pane)| {
-            let i = self.tabs.iter().position(|t| t.id == tab)?;
-            Some((i, self.tabs[i].panes.iter().position(|p| p.id == pane)?))
-        });
-        if let Some((i, p)) = worn {
-            let part = crate::looks::tab_part(&self.config);
-            if part != crate::looks::tab_part(&self.pane_config(i, p)) {
-                let (look, own) = (Some(self.config.ui.look.clone()), Some(part));
-                let tab = &mut self.tabs[i];
-                if p == tab.focus {
-                    (tab.look, tab.own) = (look, own);
-                } else {
-                    (tab.panes[p].look, tab.panes[p].own) = (look, own);
-                }
-            }
+        // Nothing has changed it since it was put on.
+        if self.worn_as.as_ref() == Some(&self.config) {
+            return;
         }
+        let kept = match self.worn_for {
+            // It's the user's own.
+            None => self.config.clone(),
+            Some((tab, pane)) => {
+                // The pane it was worn for keeps it, in front of its tab or
+                // behind another by now (`Tab::put_in_front`).
+                let worn = self.tabs.iter().position(|t| t.id == tab).and_then(|i| Some((i, self.tabs[i].panes.iter().position(|p| p.id == pane)?)));
+                if let Some((i, p)) = worn {
+                    let part = crate::looks::tab_part(&self.config);
+                    if part != crate::looks::tab_part(&self.pane_config(i, p)) {
+                        let (look, own) = (Some(self.config.ui.look.clone()), Some(part));
+                        let tab = &mut self.tabs[i];
+                        if p == tab.focus {
+                            (tab.look, tab.own) = (look, own);
+                        } else {
+                            (tab.panes[p].look, tab.panes[p].own) = (look, own);
+                        }
+                    }
+                }
+                let mut kept = self.config.clone();
+                crate::looks::keep_look(&self.user, &mut kept);
+                kept
+            }
+        };
         self.pane_looks.clear();
-        let mut kept = self.config.clone();
-        crate::looks::keep_look(base, &mut kept);
-        self.base = Some(kept);
+        if kept != self.user {
+            self.user = kept;
+            self.user_gen += 1;
+        }
+        self.worn_as = Some(self.config.clone());
+        self.worn_gen = self.user_gen;
     }
 
     /// The config tab `i` wears (its pane in front's): the user's with its
@@ -8913,7 +9112,7 @@ impl App {
 
     /// The config pane `p` of tab `i` wears, in front of its tab or behind.
     fn pane_config(&self, i: usize, p: usize) -> Config {
-        let user = self.base.as_ref().unwrap_or(&self.config);
+        let user = self.user_config();
         let (look, own) = self.worn_look(i, p);
         tab_wearing(user, look.as_deref(), own.as_ref()).unwrap_or_else(|| user.clone())
     }
@@ -8957,32 +9156,39 @@ impl App {
     }
 
     /// Wears the look of the tab in front (its own, its theme's, or new
-    /// tabs' over the user's config, kept apart in `base`), or the user's
-    /// config itself while Settings is on new tabs'. Run before each frame,
-    /// it does nothing until that's another; then what was worn goes where
-    /// it belongs first ([`App::keep_worn`]).
+    /// tabs' over the user's config, `user`), or the user's config itself
+    /// while Settings is on new tabs'. Run before each frame, it does
+    /// nothing until that's another, or the user's config has changed since
+    /// (in another window); then what was worn goes where it belongs first
+    /// ([`App::keep_worn`]).
     fn fit_look(&mut self) {
         let want = match self.menu.as_ref() {
             Some(menu) if menu.new_tabs => None,
             _ => self.tabs.get(self.active).map(|t| (t.id, t.pane().id)),
         };
-        if want == self.worn_for && (want.is_none() || self.base.is_some()) {
+        if want == self.worn_for && self.worn_as.is_some() && self.worn_gen == self.user_gen {
             return;
         }
+        // The user's config changed in another window since this one wore it.
+        let behind = self.worn_as.is_some() && self.worn_gen != self.user_gen;
         self.keep_worn();
-        let user = self.base.take().unwrap_or_else(|| self.config.clone());
+        let user = self.user.clone();
         match want.and_then(|(id, _)| self.tabs.iter().position(|t| t.id == id)) {
             Some(i) => {
                 let (look, own) = self.worn_look(i, self.tabs[i].focus);
-                let worn = tab_wearing(&user, look.as_deref(), own.as_ref()).unwrap_or_else(|| user.clone());
+                let worn = tab_wearing(&user, look.as_deref(), own.as_ref()).unwrap_or(user);
                 self.wear_look(worn);
-                self.base = Some(user);
                 self.worn_for = want;
             }
             None => {
                 self.wear_look(user);
                 self.worn_for = None;
             }
+        }
+        self.worn_as = Some(self.config.clone());
+        self.worn_gen = self.user_gen;
+        if behind {
+            self.follow_window_settings();
         }
         self.relayout();
     }
@@ -9882,7 +10088,7 @@ impl App {
         if self.tab_picker.is_some() {
             let lines = self.wheel_lines(delta);
             let under = self.hits.iter().rev().find(|(r, _)| r.contains(self.mouse)).map(|(_, h)| *h);
-            let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config)).len();
+            let themes = crate::looks::ids(self.user_config()).len();
             let profiles = self.profiles.len();
             if let Some(picker) = self.tab_picker.as_mut() {
                 picker.in_themes = match under {
@@ -10819,7 +11025,7 @@ impl App {
     fn settings_answer(&mut self, tab: usize, session: SessionId, request: &str, asker: SettingsAsker) -> Option<serde_json::Value> {
         use serde_json::{json, Value};
         self.keep_worn();
-        let user = self.base.clone().unwrap_or_else(|| self.config.clone());
+        let user = self.user_config().clone();
         let pane = self.tabs.get(tab).and_then(|t| t.panes.iter().position(|p| p.session.id == session));
         let worn = pane.map_or_else(|| user.clone(), |p| self.pane_config(tab, p));
         let (config, key) = match settings_act(&worn, request, asker) {
@@ -10927,7 +11133,8 @@ impl App {
         let mut done = None;
         let mut cue = None;
         let mut notices = Vec::new();
-        let (focused, after) = (self.focused, self.config.ui.notify_after);
+        // The system tells of it only while none of Flow's windows is in front.
+        let (focused, after) = (self.flow_focused(), self.config.ui.notify_after);
         for (i, t) in self.tabs.iter_mut().enumerate() {
             let focus = t.focus;
             for (p, pane) in t.panes.iter().enumerate() {
@@ -11028,7 +11235,7 @@ impl App {
     fn follow_hotkey(&mut self) {
         let name = self.config.window.hotkey.trim().to_string();
         if self.hotkey.dropped && (name.is_empty() || !self.config.window.drop_down) {
-            self.undrop();
+            self.enter_dropped(|app| app.undrop());
         }
         // While Settings waits for a key to be pressed for it, none is
         // held, so the key pressed reaches Flow, the hotkey's own too.
@@ -11060,6 +11267,11 @@ impl App {
     /// comes back down from where it is. Flow that lost the keys a moment
     /// ago is still in front: X11 takes them for the hotkey's own grab.
     fn on_hotkey(&mut self) {
+        // The window dropped down is the hotkey's while it's down; else
+        // the window last in front drops.
+        if self.hotkey.dropped && self.hotkey.window.is_some_and(|id| self.enter(id)) {
+            self.front = self.here();
+        }
         let Some(w) = self.window.clone() else { return };
         let leaving = self.hotkey.slide.is_some_and(|s| s.away);
         let in_front = self.focused || self.hotkey.unfocused.just_lost(Instant::now());
@@ -11082,6 +11294,9 @@ impl App {
     /// dropped comes forward where it was). Going away, it comes back
     /// down from where it is.
     fn come_forward(&mut self) {
+        if self.hotkey.dropped && self.hotkey.window.is_some_and(|id| self.enter(id)) {
+            self.front = self.here();
+        }
         let Some(w) = self.window.clone() else { return };
         let held = !self.hotkey.name.is_empty() && !self.hotkey.failed;
         if self.config.window.drop_down && (self.hotkey.dropped || held) {
@@ -11149,6 +11364,7 @@ impl App {
             _ => None,
         };
         self.hotkey.dropped = true;
+        self.hotkey.window = self.here();
         self.hotkey.down_at = Some(down);
         self.hotkey.unfocused.clear();
         let (x, y) = from.unwrap_or(down);
@@ -11186,8 +11402,29 @@ impl App {
     /// A height or Over full-screen apps changed while the window is down:
     /// it's dropped again, as it now drops.
     fn redrop(&mut self) {
-        if let Some(w) = self.window.clone().filter(|_| self.hotkey.dropped && self.config.window.drop_down) {
-            self.drop_down(&w);
+        if !self.hotkey.dropped || !self.config.window.drop_down {
+            return;
+        }
+        self.enter_dropped(|app| {
+            if let Some(w) = app.window.clone() {
+                app.drop_down(&w);
+            }
+        });
+    }
+
+    /// Whether the window being handled is the one dropped down.
+    fn dropped_here(&self) -> bool {
+        self.hotkey.dropped && self.hotkey.window == self.here()
+    }
+
+    /// Runs `f` in the window dropped down (or last dropped), and comes
+    /// back; in the one being handled where that's gone.
+    fn enter_dropped(&mut self, f: impl FnOnce(&mut App)) {
+        match self.hotkey.window.filter(|id| self.window_ids().contains(id)) {
+            Some(id) => {
+                self.in_window(id, f);
+            }
+            None => f(self),
         }
     }
 
@@ -11213,13 +11450,20 @@ impl App {
     /// that has been without the keys `HIDE_AFTER` is put away, unless one
     /// of Flow's own file panels has them.
     fn tend_drop_down(&mut self, now: Instant) -> Option<Instant> {
-        if self.hotkey.pressing.is_some() && self.menu.is_none() {
+        if self.hotkey.pressing.is_some() && !self.settings_open() {
             self.hotkey.pressing = None;
             self.follow_hotkey();
         }
-        if self.key_wait.is_some() && self.menu.is_none() {
-            self.key_wait = None;
+        if !self.hotkey.dropped {
+            return None;
         }
+        let mut due = None;
+        self.enter_dropped(|app| due = app.tend_dropped(now));
+        due
+    }
+
+    /// `tend_drop_down` in the window dropped down.
+    fn tend_dropped(&mut self, now: Instant) -> Option<Instant> {
         let w = self.window.clone()?;
         if let Some(slide) = self.hotkey.slide.as_mut() {
             let away = slide.away;
@@ -11256,7 +11500,7 @@ impl App {
     /// `HIDE_AFTER` (`tend_drop_down`), since X11 takes them a moment as
     /// the hotkey's grab begins.
     fn drop_down_focus(&mut self, focused: bool) {
-        let watch = self.hotkey.dropped && self.config.window.drop_down_hides && self.snapshot.is_none();
+        let watch = self.dropped_here() && self.config.window.drop_down_hides && self.snapshot.is_none();
         self.hotkey.unfocused.focus(focused, watch, Instant::now());
     }
 
@@ -12180,15 +12424,36 @@ impl App {
 
     // ---- frame --------------------------------------------------------------
 
+    /// Titles the window by its tab in front, as screen readers hear it
+    /// ("zsh 2 — Flow"), so the Mac's Window menu, Mission Control, the
+    /// taskbar and window switchers tell Flow's windows apart; set only
+    /// when it changes.
+    fn title_window(&mut self) {
+        let Some(front) = self.tab_labels().into_iter().nth(self.active).map(|l| l.label) else { return };
+        let title = tf("access.window", &[("tab", &front), ("app", &APP_NAME)]);
+        if title != self.titled {
+            if let Some(w) = &self.window {
+                w.set_title(&title);
+            }
+            self.titled = title;
+        }
+    }
+
     fn redraw(&mut self) {
-        if self.snapshot.is_some() {
+        // A window closing draws nothing more, its tabs gone or going.
+        if self.snapshot.is_some() || self.closing_here() {
             return;
         }
         self.key_frame_due = None;
         // While Windows drags or resizes the window it runs its own modal loop
         // and `about_to_wait` stops firing, but paint events keep coming. So
-        // poll tools and chain the next frame from here.
-        self.advance_tools();
+        // poll tools and chain the next frame from here: in the window
+        // last in front, where the assistant's work goes.
+        if self.is_front() {
+            self.advance_tools();
+        }
+        self.settings_here();
+        self.title_window();
         if let Some(w) = &self.window {
             self.platform.place_window_controls(w, ui::TITLE_HEIGHT as f64);
         }
@@ -12219,6 +12484,7 @@ impl App {
         let Some((quads, images, style)) = self.prepare_frame() else { return Shown::Yes };
         let simulate = self.liquid_on();
         let take = self.recording_take();
+        self.hand_out_gone();
         let shown = match self.renderer.as_mut() {
             Some(r) => r.render(&quads, &images, &style, simulate, take),
             None => Shown::Yes,
@@ -12227,6 +12493,23 @@ impl App {
         self.seen.drawn(shown);
         self.tell_readers();
         shown
+    }
+
+    /// Tells the Mac's menus how the window in front stands, for what they
+    /// check and allow.
+    fn set_menu_state(&self) {
+        self.platform.set_menu_state(MenuState {
+            auto_mode: self.ai.auto_mode,
+            has_key: self.has_key,
+            has_selection: self.has_selection(),
+            tabs: self.tabs.len(),
+            efficient: self.efficient(),
+            on_top: self.on_top(),
+            recording: self.recording.is_some(),
+            // The Mac's menus give their keys up while Settings waits for
+            // one, to bind or to be the hotkey.
+            capturing: self.key_wait.is_some() || self.hotkey.pressing.is_some(),
+        });
     }
 
     /// Something on screen is moving, so frames should keep coming.
@@ -12358,7 +12641,11 @@ impl App {
         self.watch_history();
         self.watch_effects(now);
         self.watch_bells(now);
-        self.hear_machines(now);
+        // The machines hum for the window in front alone, or they'd be
+        // heard once for each.
+        if self.is_front() {
+            self.hear_machines(now);
+        }
         self.step_wash(dt);
         self.watch_sounds(now);
         self.watch_models();
@@ -12398,8 +12685,10 @@ impl App {
             if self.about.is_some() {
                 self.fx.whirl(fx_style, &input, [0.5, 0.5], &mut out);
             }
-            self.hear_liquid(&out.heard);
-            self.hear_rainfall();
+            if self.is_front() {
+                self.hear_liquid(&out.heard);
+                self.hear_rainfall();
+            }
             out
         } else {
             self.fx.clear();
@@ -12413,18 +12702,10 @@ impl App {
         let tokens_used = self.meter.usage().total();
         // On for the battery alone, the title bar says so.
         let (efficient, efficient_for) = (self.efficient(), if self.config.ui.efficient { None } else { self.efficient_for_power() });
-        self.platform.set_menu_state(MenuState {
-            auto_mode: self.ai.auto_mode,
-            has_key: self.has_key,
-            has_selection: self.has_selection(),
-            tabs: self.tabs.len(),
-            efficient,
-            on_top: self.on_top(),
-            recording: self.recording.is_some(),
-            // The Mac's menus give their keys up while Settings waits for
-            // one, to bind or to be the hotkey.
-            capturing: self.key_wait.is_some() || self.hotkey.pressing.is_some(),
-        });
+        // The Mac's menus are the window in front's.
+        if self.is_front() {
+            self.set_menu_state();
+        }
         let liquid = self.liquid_on();
         let signals = self.signals.uniforms();
         let tab_labels = self.tab_labels();
@@ -12497,7 +12778,9 @@ impl App {
         };
         let session = self.tabs.get(self.active).map(|t| t.session());
         let themes: Vec<String> = match self.tab_picker {
-            Some(_) => crate::looks::ids(self.base.as_ref().unwrap_or(&self.config)).iter().map(|id| crate::looks::name(id)).collect(),
+            // The user's config (`user_config`), apart from the renderer
+            // borrowed above.
+            Some(_) => crate::looks::ids(if self.worn_for.is_some() { &self.user } else { &self.config }).iter().map(|id| crate::looks::name(id)).collect(),
             None => Vec::new(),
         };
         let front_font = (self.config.font.families.clone(), self.config.font.size.clamp(8.0, 40.0) * self.scale, self.config.font.line_height);
@@ -12829,14 +13112,14 @@ impl App {
                     // only for the picture.
                     for name in SNAPSHOT_SAVED_THEMES {
                         let theme = crate::looks::save_as(&self.config, name);
-                        for config in [Some(&mut self.config), self.base.as_mut()].into_iter().flatten() {
+                        for config in [&mut self.config, &mut self.user] {
                             config.themes.save(theme.clone());
                         }
                     }
                     let saved = crate::looks::ids(&self.config).len() - 1;
                     self.tab_picker = Some(ui::TabPicker { shell: self.start_profile, theme: saved, in_themes: true, ..ui::TabPicker::default() });
                     self.capture(&dir.join("new-tab-saved.png"), true);
-                    for config in [Some(&mut self.config), self.base.as_mut()].into_iter().flatten() {
+                    for config in [&mut self.config, &mut self.user] {
                         for name in SNAPSHOT_SAVED_THEMES {
                             config.themes.delete(name);
                         }
@@ -12986,6 +13269,24 @@ impl App {
                 if waited > 2.5 {
                     if let Some(first) = self.snapshot.as_mut().unwrap().sidebar_from.take() {
                         self.show_sidebar((&dir.join("tab-sidebar.png"), &dir.join("tab-sidebar-pinned.png")), first, el);
+                    }
+                    let plan = self.snapshot.as_mut().unwrap();
+                    plan.stage = TEAR_STAGE;
+                    plan.stage_started = t;
+                    return;
+                }
+            }
+            // Made-up tabs opened, then, once their shells have settled,
+            // two windows drawn side by side, one tab on its way between.
+            TEAR_STAGE => {
+                let waited = t - self.snapshot.as_ref().unwrap().stage_started;
+                if self.snapshot.as_ref().unwrap().tear_from.is_none() {
+                    let first = self.show_tear_open();
+                    self.snapshot.as_mut().unwrap().tear_from = Some(first);
+                }
+                if waited > 2.5 {
+                    if let Some(first) = self.snapshot.as_mut().unwrap().tear_from.take() {
+                        self.show_tear(&dir.join("tear-out.png"), first, el);
                     }
                     let plan = self.snapshot.as_mut().unwrap();
                     plan.stage = HELPERS_STAGE;
@@ -13358,7 +13659,7 @@ impl App {
     /// Wears old machine `i`'s look (not saved) and opens a tab, which starts
     /// as the machine did.
     fn start_theme(&mut self, i: usize, t: f32) {
-        let mut config = self.base.clone().unwrap_or_else(|| self.config.clone());
+        let mut config = self.user_config().clone();
         // Every part of it, whatever Theme details say.
         let ui = &mut config.ui;
         (ui.look_start, ui.look_prompt, ui.look_font, ui.look_crt, ui.look_colors, ui.look_frame) = (true, true, true, true, true, true);
@@ -13402,23 +13703,21 @@ impl App {
     }
 
     fn capture(&mut self, path: &std::path::Path, over_wallpaper: bool) {
-        let Some((quads, images, style)) = self.prepare_frame() else { return };
-        let Some(r) = self.renderer.as_mut() else { return };
-        let wallpaper = |x: u32, y: u32| -> [u8; 3] {
-            let (fx, fy) = (x as f32, y as f32);
-            let r = 70.0 + 60.0 * (fx / 310.0).sin() + 30.0 * (fy / 170.0).cos();
-            let g = 90.0 + 50.0 * (fy / 230.0 + 1.0).sin();
-            let b = 150.0 + 70.0 * ((fx + fy) / 420.0).cos();
-            [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
-        };
-        let (w, h, pixels) = if over_wallpaper {
-            r.snapshot(&quads, &images, &style, Some(&wallpaper))
-        } else {
-            r.snapshot(&quads, &images, &style, None)
-        };
+        let Some((w, h, pixels)) = self.capture_pixels(over_wallpaper) else { return };
         if let Err(err) = write_png(path, w, h, &pixels) {
             log::error!("could not write {}: {err}", path.display());
         }
+    }
+
+    /// A frame drawn offscreen for a snapshot, over the made-up wallpaper
+    /// (`snapshot_wallpaper`) or with its own alpha, straight.
+    fn capture_pixels(&mut self, over_wallpaper: bool) -> Option<(u32, u32, Vec<u8>)> {
+        let (quads, images, style) = self.prepare_frame()?;
+        let r = self.renderer.as_mut()?;
+        Some(match over_wallpaper {
+            true => r.snapshot(&quads, &images, &style, Some(&snapshot_wallpaper)),
+            false => r.snapshot(&quads, &images, &style, None),
+        })
     }
 
     /// A shell ended (`exit`, or it crashed): its pane closes, and with
@@ -13833,6 +14132,55 @@ fn demo_entries(powershell: bool) -> Vec<Entry> {
             undo: None,
         }),
     ]
+}
+
+/// The made-up wallpaper snapshots are drawn over, at pixel (`x`, `y`).
+fn snapshot_wallpaper(x: u32, y: u32) -> [u8; 3] {
+    let (fx, fy) = (x as f32, y as f32);
+    let r = 70.0 + 60.0 * (fx / 310.0).sin() + 30.0 * (fy / 170.0).cos();
+    let g = 90.0 + 50.0 * (fy / 230.0 + 1.0).sin();
+    let b = 150.0 + 70.0 * ((fx + fy) / 420.0).cos();
+    [r.clamp(0.0, 255.0) as u8, g.clamp(0.0, 255.0) as u8, b.clamp(0.0, 255.0) as u8]
+}
+
+/// Two windows' pictures (`w`, `h`, straight-alpha RGBA, the same size),
+/// each made half as big, side by side `margin` pixels apart and from the
+/// edges over `wallpaper`, the second `drop` pixels lower: the picture of
+/// a tab torn out of one window into another (`tear-out.png`).
+fn side_by_side(first: &(u32, u32, Vec<u8>), second: &(u32, u32, Vec<u8>), margin: u32, drop: u32, wallpaper: impl Fn(u32, u32) -> [u8; 3]) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (first.0 / 2, first.1 / 2);
+    let (width, height) = (2 * w + 3 * margin, h + 2 * margin + drop);
+    let mut out = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            out.extend_from_slice(&wallpaper(x, y));
+            out.push(255);
+        }
+    }
+    for (picture, left, top) in [(first, margin, margin), (second, 2 * margin + w, margin + drop)] {
+        let (pw, pixels) = (picture.0, &picture.2);
+        for y in 0..h {
+            for x in 0..w {
+                // The four pixels it's made of, premultiplied and averaged.
+                let mut sum = [0u32; 4];
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let i = (((2 * y + dy) * pw + 2 * x + dx) * 4) as usize;
+                    let a = pixels[i + 3] as u32;
+                    for c in 0..3 {
+                        sum[c] += pixels[i + c] as u32 * a / 255;
+                    }
+                    sum[3] += a;
+                }
+                let o = (((top + y) * width + left + x) * 4) as usize;
+                let a = sum[3] / 4;
+                for c in 0..3 {
+                    let under = out[o + c] as u32;
+                    out[o + c] = (sum[c] / 4 + under * (255 - a) / 255).min(255) as u8;
+                }
+            }
+        }
+    }
+    (width, height, out)
 }
 
 fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> anyhow::Result<()> {
@@ -14364,7 +14712,7 @@ impl App {
             }
         }
         if let Some(picker) = &self.tab_picker {
-            let base = self.base.as_ref().unwrap_or(&self.config);
+            let base = self.user_config();
             let shells = self.profiles.iter().enumerate().map(|(i, p)| Item { tree: None, label: p.label.clone(), detail: String::new(), rect: self.rect_of(Hit::TabPickerShell(i)) }).collect();
             let themes = crate::looks::ids(base).iter().enumerate().map(|(i, id)| Item { tree: None, label: crate::looks::name(id), detail: String::new(), rect: self.rect_of(Hit::TabPickerTheme(i)) }).collect();
             out.push(Dialog {
@@ -14635,17 +14983,23 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // Its own window's, unless that's just closed.
+        if !self.enter(id) {
+            return;
+        }
         if let (Some(reader), Some(w)) = (self.reader.as_mut(), self.window.as_ref()) {
             reader.adapter.process_event(w, &event);
         }
         match event {
+            // Flow takes a window it closes out of its list before letting
+            // it go, so one it still holds went by the system's doing.
+            WindowEvent::Destroyed => self.going = true,
             WindowEvent::CloseRequested => {
                 if self.refuse_alt_f4() {
                     return;
                 }
-                self.close_settings();
-                el.exit();
+                self.close_window_asking(el);
             }
             WindowEvent::Resized(size) => {
                 self.follow_size((size.width, size.height));
@@ -14673,6 +15027,11 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Focused(focused) => {
                 // Snapshots show the app in use, though their window is hidden.
                 self.focused = focused || self.snapshot.is_some();
+                // The menus, the assistant and outside apps go to it now.
+                if focused && !self.going {
+                    self.front = Some(id);
+                    self.raise(id);
+                }
                 self.drop_down_focus(focused);
                 // A window with the keys shows, however it came back: its
                 // icon as a Flow put away goes.
@@ -14696,6 +15055,9 @@ impl ApplicationHandler<UserEvent> for App {
                     self.caps.left();
                     // The button may come up in another window: a row
                     // pressed or dragged in the sidebar stays where it was.
+                    if self.sidebar.drag.is_some() {
+                        self.set_drag_over(None);
+                    }
                     self.sidebar.pressed = None;
                     self.sidebar.drag = None;
                     // The panel's edge stays where it was dragged to.
@@ -14759,7 +15121,16 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                 }
             }
-            WindowEvent::CursorMoved { position, .. } => self.on_mouse_move(position),
+            WindowEvent::CursorMoved { position, .. } => {
+                // On Wayland, a tab just let go outside another window lands
+                // here where the pointer comes in over the title bar or a
+                // pinned sidebar.
+                if self.tear_wait.is_some() {
+                    let p = self.on_picture((position.x as f32, position.y as f32));
+                    self.take_torn_out(el, p);
+                }
+                self.on_mouse_move(position)
+            }
             WindowEvent::CursorLeft { .. } => {
                 self.mouse_prev = None;
                 if self.link.take().is_some() {
@@ -14783,32 +15154,47 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, event: UserEvent) {
+        // What's no one window's goes to the window last in front; the rest
+        // enter their own below.
+        self.enter_front();
         match event {
             UserEvent::Wake => {
                 self.waker.clear();
-                self.find_stale = self.find.is_some();
-                // Under a cap, output that comes too soon waits for its frame.
-                match self.frame_interval() {
-                    Some(interval) if self.last_redraw.elapsed() < interval => {
-                        self.output_waiting = true;
-                        self.changed_at.set(Instant::now());
+                // Each window holding a session that woke Flow draws again;
+                // where none did (something of Flow's own), the one in front.
+                let mut any = false;
+                self.each_window(|app| {
+                    if app.tabs.iter().flat_map(|t| &t.panes).fold(false, |woke, p| p.session.woke() | woke) {
+                        any = true;
+                        app.woken();
                     }
-                    _ => self.request_redraw(),
+                });
+                if !any {
+                    self.woken();
                 }
             }
-            UserEvent::ChildExited(id) => self.on_child_exit(id, el),
-            UserEvent::Access(event) => self.on_reader(event.window_event, el),
+            UserEvent::ChildExited(id) => {
+                self.in_window_of(id, |app| app.on_child_exit(id, el));
+            }
+            UserEvent::Access(event) => {
+                if self.enter(event.window_id) {
+                    self.on_reader(event.window_event, el);
+                }
+            }
             UserEvent::Mcp(event) => self.outside_event(event),
             UserEvent::McpServer(event) => self.server_event(event),
             UserEvent::Clipboard(text) => {
                 self.clipboard_set(text);
             }
-            UserEvent::Ai(ev) => self.on_ai(ev),
-            UserEvent::Helper(number, ev) => self.on_helper(number, ev),
-            UserEvent::Quit => {
-                self.close_settings();
-                el.exit();
+            UserEvent::Ai(ev) => {
+                self.on_ai(ev);
+                self.redraw_panels();
             }
+            UserEvent::Helper(number, ev) => {
+                self.on_helper(number, ev);
+                self.redraw_panels();
+            }
+            UserEvent::Quit => self.quit(el),
             UserEvent::Update => {
                 // About shows how the updater stands. With About closed, what
                 // an automatic check found is told once, and how an install
@@ -14843,12 +15229,21 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Command(cmd) => self.on_command(cmd, el),
             UserEvent::ModelFailed(error) => self.show_toast(tf("toast.model_failed", &[("error", &error)])),
             UserEvent::Power(power) => self.power_read(power),
-            UserEvent::Usage(tabs, flow) => self.usage_read(tabs, flow),
+            UserEvent::Usage(tabs, flow) => {
+                self.usage_read(tabs, flow);
+                self.each_other_window(|app| {
+                    if app.usage_shown() {
+                        app.request_redraw();
+                    }
+                });
+            }
             UserEvent::GitHead(folder, head) => {
                 self.branches.read(folder, head);
-                if self.sidebar.is_open() {
-                    self.request_redraw();
-                }
+                self.each_window(|app| {
+                    if app.sidebar.is_open() {
+                        app.request_redraw();
+                    }
+                });
             }
             UserEvent::AppsKept(done) => {
                 if let Some(words) = done.words() {
@@ -14861,17 +15256,19 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::AppsChecked { newer, asked } => self.apps_checked(newer, asked),
             UserEvent::GalleryRead { name, themes } => self.gallery_read(name, themes),
             UserEvent::FileRead { name, read } => self.file_read(name, read),
-            UserEvent::NotificationClicked(tag) => self.notification_clicked(tag),
+            UserEvent::NotificationClicked(tag) => {
+                // In the window holding its pane, wherever that is now.
+                if self.in_window_of(tag as SessionId, |app| app.notification_clicked(tag)).is_none() {
+                    self.notification_clicked(tag);
+                }
+            }
             UserEvent::Hotkey => self.on_hotkey(),
             UserEvent::StartedAgain => {
                 self.come_forward();
                 self.platform.came_forward();
             }
             UserEvent::AwayIconShow => self.come_forward(),
-            UserEvent::AwayIconQuit => {
-                self.close_settings();
-                el.exit();
-            }
+            UserEvent::AwayIconQuit => self.quit(el),
             UserEvent::Insert(text) => {
                 // Only where typing goes: not past Settings' rows or the key dialog.
                 let typing = self.key_dialog.is_none() && self.menu.as_ref().is_none_or(|m| m.naming.is_some() || m.editing.is_some());
@@ -14885,16 +15282,21 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         // Also reached when macOS quits the app itself (Dock menu, logout,
-        // Sparkle installing an update), so save pending settings here.
-        self.close_settings();
+        // Sparkle installing an update), so save pending settings here, in
+        // whichever window they're open; what each window wears is kept.
+        self.each_window(|app| {
+            app.close_settings();
+            app.keep_worn();
+        });
+        self.enter_front();
         // The tabs open now, for the next start to open again; none when
         // the last one closed. A Flow that handed over to a new one saved
         // them as it did, and snapshots keep none.
-        self.keep_worn();
         // An administrator's Flow is a window for a task, and so is a guest
         // started for a command: each leaves the user's own Flow its tabs.
         if self.snapshot.is_none() && !self.handed_over && !self.platform.elevated() && !self.guest() {
-            match self.tabs.is_empty() {
+            let none = self.all_tabs().next().is_none();
+            match none {
                 true => crate::config::OpenTabs::forget(),
                 false => self.open_tabs().save(),
             }
@@ -14917,13 +15319,17 @@ impl ApplicationHandler<UserEvent> for App {
             el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)));
             return;
         }
+        // Windows closed meanwhile go now that their events are done.
+        if self.close_windows(el) {
+            return;
+        }
+        // Flow's own: the assistant's and outside apps' work, the flow
+        // command's tabs, the power and the hotkey's window, done once, in
+        // the window last in front.
+        self.enter_front();
         self.advance_tools();
         self.advance_helpers();
         self.advance_outside(Some(el));
-        // Commands done are seen without a frame too, which a window that
-        // can't be seen (Windows sends it none) would never draw: so it
-        // still notifies.
-        self.watch_commands();
         self.tend_flow_tabs();
         self.close_flow_tabs(el);
         // Only as Flow wakes for something else: idle, it draws nothing
@@ -14931,6 +15337,33 @@ impl ApplicationHandler<UserEvent> for App {
         self.ask_power(false);
         let now = Instant::now();
         let drop_due = self.tend_drop_down(now);
+        let drive = self.drive_clicks(now);
+        // A wait looks once a second, drawing a frame for its card's time.
+        let wait_due = self.tools.as_ref().filter(|b| b.waiting()).map(|_| now + Duration::from_secs(1));
+        let torn = self.tend_tear_wait(el);
+        let mut soon = wait_due.into_iter().chain(self.outside_due(now)).chain(self.flow_tab_due()).chain(drop_due).chain(drive).chain(torn).min();
+        // Then each window's own, Flow waking at the soonest any needs.
+        self.each_window(|app| {
+            if let Some(due) = app.tend_window(now) {
+                soon = Some(soon.map_or(due, |s| s.min(due)));
+            }
+        });
+        el.set_control_flow(soon.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+impl App {
+    /// What a window needs as Flow waits: commands done (seen without a
+    /// frame too, which a window that can't be seen would never draw, so
+    /// it still notifies), frames due for its timers, and its next frame
+    /// while something moves. Says when it next needs Flow awake; none
+    /// until something happens.
+    fn tend_window(&mut self, now: Instant) -> Option<Instant> {
+        // Settings closed while Keys waited for a key: it waits no more.
+        if self.key_wait.is_some() && self.menu.is_none() {
+            self.key_wait = None;
+        }
+        self.watch_commands();
         // Without a GPU: a key the shell didn't echo is drawn once its wait
         // is over, and the liquid starts again once typing pauses.
         if self.key_frame_due.is_some_and(|due| now >= due) {
@@ -14979,20 +15412,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
             now + left
         });
-        let drive = self.drive_clicks(now);
         let recording_due = self.tend_recording(now);
         // Caps Lock's notice goes once its time is up or Caps Lock is off.
         if self.caps.tend(|| self.platform.caps_lock(), now) {
             self.request_redraw();
         }
         let caps_due = self.caps.due();
-        // A wait looks once a second, drawing a frame for its card's time.
-        let wait_due = self.tools.as_ref().filter(|b| b.waiting()).map(|_| now + Duration::from_secs(1));
-        let wait_due = wait_due.into_iter().chain(self.outside_due(now)).chain(self.flow_tab_due()).min();
-        let soon = wait_due.into_iter().chain(self.key_frame_due).chain(resume).chain(blink).chain(fit_due).chain(card_due).chain(usage_due).chain(self.models_rest).chain(self.pictures_due).chain(drive).chain(drop_due).chain(recording_due).chain(caps_due).min();
+        let soon = self.key_frame_due.into_iter().chain(resume).chain(blink).chain(fit_due).chain(card_due).chain(usage_due).chain(self.models_rest).chain(self.pictures_due).chain(recording_due).chain(caps_due).min();
         if !self.animating() && !self.output_waiting && !self.seen.retry() {
-            el.set_control_flow(soon.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
-            return;
+            return soon;
         }
         let cap = self.frame_interval();
         let interval = match cap {
@@ -15007,9 +15435,9 @@ impl ApplicationHandler<UserEvent> for App {
         let wake = |t: Instant| soon.map_or(t, |s| s.min(t));
         if now >= next {
             self.next_frame();
-            el.set_control_flow(ControlFlow::WaitUntil(wake(now + interval)));
+            Some(wake(now + interval))
         } else {
-            el.set_control_flow(ControlFlow::WaitUntil(wake(next)));
+            Some(wake(next))
         }
     }
 }
@@ -15550,6 +15978,26 @@ fn kept_on_by(power: crate::power::Power) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_windows_are_drawn_half_size_side_by_side_over_the_wallpaper() {
+        // Red, opaque, and a window all clear but one half-seen white block.
+        let red = (4, 2, [255, 0, 0, 255].repeat(8));
+        let mut clear = vec![0u8; 4 * 2 * 4];
+        for i in [0usize, 1, 4, 5] {
+            clear[i * 4..i * 4 + 4].copy_from_slice(&[255, 255, 255, 128]);
+        }
+        let (w, h, out) = side_by_side(&red, &(4, 2, clear), 1, 1, |_, _| [0, 0, 0]);
+        // Two of 2 x 1, a pixel apart and from the edges, the second a pixel lower.
+        assert_eq!((w, h), (7, 4));
+        let at = |x: u32, y: u32| &out[((y * w + x) * 4) as usize..((y * w + x) * 4 + 4) as usize];
+        assert_eq!(at(0, 0), [0, 0, 0, 255], "the wallpaper");
+        assert_eq!((at(1, 1), at(2, 1)), (&[255, 0, 0, 255][..], &[255, 0, 0, 255][..]), "the first, red");
+        assert_eq!(at(4, 1), [0, 0, 0, 255], "above the second, which is lower");
+        let half = at(4, 2)[0];
+        assert!((126..=129).contains(&half), "the white block, half seen: {half}");
+        assert_eq!(at(5, 2), [0, 0, 0, 255], "the second's clear half");
+    }
 
     #[test]
     fn guide_mode_asks_before_every_file_call_whatever_folder_the_shell_says() {

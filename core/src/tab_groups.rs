@@ -344,6 +344,82 @@ impl TabGroups {
     pub fn clear(&mut self) {
         self.groups.clear();
     }
+
+    /// Takes what's `moving` out of `tabs` for another window
+    /// (`docs/design/tab-tear-out.md`): tab `i` alone, which leaves its
+    /// group (the group stays with the rest of its tabs, or goes with its
+    /// last), or group `id` whole, with every tab in it. None where there's
+    /// no such tab or group.
+    pub fn take_out<T: Grouped>(&mut self, tabs: &mut Vec<T>, moving: Moving) -> Option<Taken<T>> {
+        let taken = match moving {
+            Moving::Tab(i) => {
+                if i >= tabs.len() {
+                    return None;
+                }
+                let mut tab = tabs.remove(i);
+                tab.set_group(None);
+                Taken { tabs: vec![tab], group: None }
+            }
+            Moving::Group(id) => {
+                let group = self.get(id)?.clone();
+                let start = tabs.iter().position(|t| t.group() == Some(id))?;
+                let end = run_end(tabs, id)?;
+                Taken { tabs: tabs.drain(start..end).collect(), group: Some(group) }
+            }
+        };
+        self.settle(tabs);
+        Some(taken)
+    }
+
+    /// Puts tabs taken out of another window into `tabs`, just before tab
+    /// `before` (the end where none), and gives the first one's place. A
+    /// group that came whole comes as a group of this window's, under an id
+    /// of its own here, with its name, color, fold and theme; it never goes
+    /// among another group's tabs, but after them. A tab that came alone
+    /// joins group `join` where it lands beside that group's tabs, else
+    /// it's loose, after the group it would have parted.
+    pub fn put_in<T: Grouped>(&mut self, tabs: &mut Vec<T>, taken: Taken<T>, before: Option<usize>, join: Option<u64>) -> usize {
+        let Taken { tabs: mut run, group } = taken;
+        let mut at = before.unwrap_or(tabs.len()).min(tabs.len());
+        let prev = at.checked_sub(1).and_then(|k| tabs.get(k)).and_then(Grouped::group);
+        let next = tabs.get(at).and_then(Grouped::group);
+        let join = join.filter(|g| group.is_none() && self.get(*g).is_some() && (prev == Some(*g) || next == Some(*g)));
+        // Between two of one group's tabs, and not joining it: after them.
+        if let Some(parted) = prev.filter(|p| Some(*p) == next && join != Some(*p)) {
+            at = run_end(tabs, parted).unwrap_or(at);
+        }
+        let id = match group {
+            Some(group) => {
+                self.ids += 1;
+                self.groups.push(Group { id: self.ids, ..group });
+                Some(self.ids)
+            }
+            None => join,
+        };
+        for tab in &mut run {
+            tab.set_group(id);
+        }
+        tabs.splice(at..at, run);
+        self.settle(tabs);
+        at
+    }
+}
+
+/// What goes from one window's tabs to another's
+/// ([`TabGroups::take_out`]): a tab, by its place, alone; or a group, by
+/// its id, whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moving {
+    Tab(usize),
+    Group(u64),
+}
+
+/// Tabs taken out of one window for another, in their order, and the
+/// group they came in where it came whole.
+#[derive(Debug)]
+pub struct Taken<T> {
+    pub tabs: Vec<T>,
+    pub group: Option<Group>,
 }
 
 /// The place after group `group`'s last tab, where it has any.
@@ -791,4 +867,91 @@ mod tests {
         assert_eq!(together(&[Some(0), Some(1), Some(0), Some(1)]), [Some(0), Some(1), None, None]);
         assert_eq!(together(&[]), Vec::<Option<usize>>::new());
     }
+
+    #[test]
+    fn a_tab_taken_out_alone_leaves_its_group_with_the_rest() {
+        let mut groups = TabGroups::default();
+        let mut t = tabs("abcd");
+        let g = groups.new_group(&mut t, 1, numbered).unwrap().0;
+        groups.join(&mut t, 2, g);
+        let taken = groups.take_out(&mut t, Moving::Tab(1)).unwrap();
+        assert_eq!(letters(&taken.tabs), "b");
+        assert_eq!(taken.tabs[0].1, None, "it leaves its group");
+        assert!(taken.group.is_none());
+        assert_eq!(letters(&t), "acd");
+        assert_eq!(t[1].1, Some(g), "the rest stay in it");
+        holds(&groups, &t);
+    }
+
+    #[test]
+    fn a_groups_last_tab_taken_out_alone_takes_the_group_away() {
+        let mut groups = TabGroups::default();
+        let mut t = tabs("abc");
+        groups.new_group(&mut t, 1, numbered);
+        groups.take_out(&mut t, Moving::Tab(1)).unwrap();
+        assert!(groups.all().is_empty());
+        holds(&groups, &t);
+    }
+
+    #[test]
+    fn a_group_taken_out_goes_whole_with_every_tab_in_it() {
+        let mut groups = TabGroups::default();
+        let mut t = tabs("abcde");
+        let g = groups.new_group(&mut t, 1, numbered).unwrap().0;
+        groups.join(&mut t, 2, g);
+        groups.join(&mut t, 3, g);
+        groups.set_theme(g, Some("green".into()));
+        let taken = groups.take_out(&mut t, Moving::Group(g)).unwrap();
+        assert_eq!(letters(&taken.tabs), "bcd");
+        assert_eq!(taken.group.as_ref().map(|g| (g.name.as_str(), g.theme.as_deref())), Some(("Group 1", Some("green"))));
+        assert_eq!(letters(&t), "ae");
+        assert!(groups.all().is_empty());
+        holds(&groups, &t);
+        assert!(groups.take_out(&mut t, Moving::Group(g)).is_none(), "it's gone");
+        assert!(groups.take_out(&mut t, Moving::Tab(9)).is_none());
+    }
+
+    #[test]
+    fn a_group_put_in_another_window_is_a_group_there_under_an_id_of_its_own() {
+        let mut from = TabGroups::default();
+        let mut a = tabs("ab");
+        let g = from.new_group(&mut a, 0, numbered).unwrap().0;
+        from.join(&mut a, 1, g);
+        from.fold(g, true);
+        let taken = from.take_out(&mut a, Moving::Group(g)).unwrap();
+        let mut to = TabGroups::default();
+        let mut b = tabs("xyz");
+        let h = to.new_group(&mut b, 1, numbered).unwrap().0;
+        to.join(&mut b, 2, h);
+        // Dropped between y and z, both in a group: it goes after them.
+        let at = to.put_in(&mut b, taken, Some(2), None);
+        assert_eq!((letters(&b), at), ("xyzab".to_string(), 3));
+        let put = to.of(&b[3]).unwrap();
+        assert_ne!(put.id, h);
+        assert_eq!((put.name.as_str(), put.folded), ("Group 1", true));
+        assert_eq!(b[3].1, b[4].1);
+        holds(&to, &b);
+    }
+
+    #[test]
+    fn a_tab_put_in_another_window_joins_the_group_it_lands_beside_where_asked() {
+        let mut to = TabGroups::default();
+        let mut b = tabs("xyz");
+        let h = to.new_group(&mut b, 1, numbered).unwrap().0;
+        to.join(&mut b, 2, h);
+        let one = |c| Taken { tabs: vec![T(c, None)], group: None };
+        // Joining the group, between its tabs.
+        assert_eq!(to.put_in(&mut b, one('j'), Some(2), Some(h)), 2);
+        assert_eq!((letters(&b), b[2].1), ("xyjz".to_string(), Some(h)));
+        // Loose between them: after the group.
+        assert_eq!(to.put_in(&mut b, one('l'), Some(2), None), 4);
+        assert_eq!((letters(&b), b[4].1), ("xyjzl".to_string(), None));
+        // Asked to join a group it doesn't land beside: loose.
+        assert_eq!(to.put_in(&mut b, one('m'), Some(0), Some(h)), 0);
+        assert_eq!(b[0].1, None);
+        // At the end, with nothing named.
+        assert_eq!(to.put_in(&mut b, one('n'), None, None), 6);
+        holds(&to, &b);
+    }
+
 }

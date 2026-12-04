@@ -208,7 +208,7 @@ fn flipped(r: NSRect, main_height: f64, scale: f64) -> Rect {
 pub fn set_dropped_down(window: &Window, on: bool, over_full_screen: bool) {
     let Some(win) = ns_window(window) else { return };
     leave_placing_to_flow();
-    UNCONSTRAINED.with(|u| u.set(on));
+    UNCONSTRAINED.with(|u| u.set(if on { &*win as *const objc2_app_kit::NSWindow as usize } else { 0 }));
     set_accessory(on && over_full_screen);
     let was = BEHAVIOR.with(Cell::get);
     match (on, was) {
@@ -272,9 +272,10 @@ fn set_accessory(on: bool) {
 }
 
 thread_local! {
-    /// While the window is dropped down, AppKit leaves where it goes to
-    /// Flow.
-    static UNCONSTRAINED: Cell<bool> = const { Cell::new(false) };
+    /// The window dropped down (its NSWindow's address; 0, none), whose
+    /// place AppKit leaves to Flow meanwhile. Flow's other windows are
+    /// placed as any are.
+    static UNCONSTRAINED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// NSWindow's own `constrainFrameRect:toScreen:`, which Flow's calls when
@@ -315,7 +316,7 @@ fn leave_placing_to_flow() {
 
 /// Flow's `constrainFrameRect:toScreen:` on winit's window.
 unsafe extern "C-unwind" fn constrain_frame(this: &AnyObject, cmd: Sel, frame: NSRect, screen: *mut AnyObject) -> NSRect {
-    if UNCONSTRAINED.with(Cell::get) {
+    if UNCONSTRAINED.with(Cell::get) == this as *const AnyObject as usize {
         return frame;
     }
     match CONSTRAIN.get() {

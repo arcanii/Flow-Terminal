@@ -149,9 +149,10 @@ cargo run --release --example make_movie -- <dir>/oil oil.webp
   The current pictures were made on Windows, except `style-rain.png` (a
   downpour, `SHOWCASE_RAIN`),
   `style-water-below.png`, `style-none.png`, `style-crt.png`, `key.png`, `new-tab.png`, `tab-card.png`, `resources.png`, `settings.png`,
-  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png` and `panel-height.png` (macOS, scaled to 1650 × 1050
+  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png`, `panel-height.png` and `tear-out.png` (macOS, scaled to 1650 × 1050
   from a 2× screen, but `new-tab.png`, `tab-card.png` and `resources.png`,
-  kept at 2200 × 1400). `theme-home.webp` is the
+  kept at 2200 × 1400, and `tear-out.png`, two windows at half size side
+  by side, 2344 × 860 as the snapshot makes it). `theme-home.webp` is the
   snapshot's `theme-home.png` through `cwebp -q 90 -m 6`, since its tube's
   grille makes a PNG of 3 MB.
   A snapshot's history keeps only made-up commands (`App::demo_history`), in
@@ -199,6 +200,67 @@ repository of their own, arcanii/Flow-Games, which builds them and makes
 their downloads; this workspace takes nothing from it (see Games). Platform wording and shortcuts inside core
 use `cfg!(target_os = "macos")`, `platform::keys(mac, other)`, or
 `platform::per_os(mac, windows, linux)` where Linux differs too.
+
+**Windows** (`docs/design/tab-tear-out.md`). One Flow has several
+windows, each with its own tabs, groups and sidebar, by swapping:
+`App`'s fields keep their names and mean the window being handled, and
+those that are each window's are listed once in `per_window!`
+(`core/src/app/windows.rs`), which makes `Win` (a window waiting, in
+`App::parked`), `Win::fresh` and the swap. **A field that's each
+window's must be added to that list**, or it's silently shared.
+`enter(id)` swaps a window in (`enter_front`, `each_window`,
+`each_other_window`, `in_window(id, f)` and `in_window_of(session, f)`,
+which enter, run `f` and enter back); `window_event` enters the window
+it names, `ChildExited` and a notification's click the one holding the
+session, and menus, `Insert`, the hotkey, a second start and the
+assistant's and outside apps' events the window last in front
+(`App::front`; `stacking`, front first, kept by `raise`). `about_to_wait`
+does Flow's own tending once, in the window in front, and each window's
+(`tend_window`) in turn; a session's waker sets a flag of its own
+(`Waker::of_session`), so only the windows that woke are drawn. The
+user's own config is `App::user`, shared, its changes counted by
+`user_gen`; each window wears its tab in front's look on it (`config`,
+`worn_as`, `worn_gen`), `keep_worn` putting its changes back before it's
+left. Settings opens in one window at a time (`settings_in`,
+`settings_here`), the assistant's conversation is shared and its panel
+open per window, the hotkey drops the window last in front
+(`HotkeyHeld::window`, `dropped_here`, `enter_dropped`), and each window
+is titled by its tab in front (`title_window`, `access.window`). A window
+opens through `new_window` (`NewWith`: a tab of Settings' shell, ⌘N's
+`Command::NewWindow`; tabs another window gave up, `take_out_tabs` there
+and `put_in_tabs` here over `TabGroups::take_out` and `put_in`, a tab
+alone leaving its group with the group's theme as its own and keeping its
+number unless that's taken there, `Command::MoveTabToNewWindow`, the
+menus' `MenuItem::NewWindow`; or one `tabs.json` kept), each with its own
+renderer and wgpu device, pictures gone handed to every one
+(`Renderer::forget_images`). Closing one (its close box,
+`close_window_asking`, asking while something runs; its last tab) is
+deferred to `about_to_wait` (`App::closing`, `close_windows`); the last
+quits as before, and one in front that closes leaves the one in front
+before it there (`next_in_front`). As the Mac quits, winit closes every window before
+`exiting`, AppKit handing the keys on: a `Destroyed` for a window Flow
+still holds sets `App::going`, after which the keys don't move `front`,
+so `tabs.json` keeps first the window the user had in front. A drag
+past the window's edge by `TEAR_AFTER`
+(`tab_sidebar::torn_out`, `app/tear_out.rs`) asks the windows under the
+pointer on the screen, by `stacking`, where it lands
+(`drop_elsewhere`, `incoming_drop` in that window, `incoming_bar_drop`,
+`incoming_drop_at`), which that window draws (`DragOver`,
+`set_drag_over`); let go, it moves there (`drop_into_window`) or opens a
+window of its own under the pointer (`Drop::NewWindow`, `tear_out`, the
+pointer `CursorIcon::Copy` meanwhile; not every tab of a window). Wayland
+gives no place on the screen, so there a tab let go outside waits
+`WAYLAND_DROP_WAIT` for another window to report the pointer over its bar
+(`TearWait`, `take_torn_out`, `tend_tear_wait`), else opens where the
+compositor puts it. `tabs.json` keeps every window (`config::OpenTabs`:
+the front one's at the top level with its `window`, an `OpenWindow` of
+size, place and maximized, so an older Flow opens it alone; the rest in
+`windows`, `OpenWindowTabs`; `every_window`, `of_windows`, `every_tab`),
+each opened again at start (`kept_at_start`, `open_first_tabs`,
+`open_kept_windows`) and by Restart, its place only where a screen holds
+its title bar (`on_a_screen`, `window_as_kept`); a dropped-down or full
+screen window keeps none. Snapshots show two windows as `tear-out.png`
+(`TEAR_STAGE`, `show_tear`, `side_by_side`).
 
 **Threads and events.** All UI state lives on the winit event-loop thread in
 `App` (`app.rs`, `ApplicationHandler<UserEvent>`). Other threads reach it only
@@ -2348,7 +2410,9 @@ header's middle (`Drop::Into`) or the gap nearer the pointer
 `TabGroups::place` and `place_group`, which refuse to part a group; a
 tab's pill dragged along the title bar lands where `tab_sidebar::bar_drop`
 says (`Drop::Bar`, by `ui::Drawn::pills`), and either drag lands in the
-other place too (`App::drop_under`). On the Mac winit's view answers
+other place too (`App::drop_under`); dragged well out of the window it
+opens in a window of its own, or lands in another Flow window (see
+Windows). On the Mac winit's view answers
 `mouseDownCanMoveWindow` no (`macos/src/window.rs`,
 `keep_still_under_presses`), since AppKit's title strip is Flow's whole
 title bar and moved the window under a pill's drag; the window moves

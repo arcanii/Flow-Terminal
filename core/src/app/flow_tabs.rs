@@ -70,7 +70,7 @@ impl App {
 
     /// Every theme's id and name, as `flow --theme` names them.
     fn theme_names(&self) -> Vec<(String, String)> {
-        let base = self.base.as_ref().unwrap_or(&self.config);
+        let base = self.user_config();
         crate::looks::ids(base).into_iter().map(|id| (id.clone(), crate::looks::name(&id))).collect()
     }
 
@@ -274,12 +274,15 @@ impl App {
             return;
         }
         for id in std::mem::take(&mut self.flow_tabs.to_close) {
-            let Some(i) = self.tabs.iter().position(|t| t.holds(id)) else { continue };
-            match self.tabs[i].panes.len() > 1 {
-                true => self.close_pane(i, id),
-                false => self.close_tab(i, el),
-            }
+            // In whichever window holds it now.
+            self.in_window_of(id, |app| {
+                let Some(i) = app.tabs.iter().position(|t| t.holds(id)) else { return };
+                match app.tabs[i].panes.len() > 1 {
+                    true => app.close_pane(i, id),
+                    false => app.close_tab(i, el),
+                }
+                app.request_redraw();
+            });
         }
-        self.request_redraw();
     }
 }

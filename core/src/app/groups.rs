@@ -145,7 +145,7 @@ impl App {
         let name = tab_name(&kept.name).unwrap_or_else(|| Self::group_numbered(k + 1));
         let id = self.groups.add(name, crate::tab_groups::color_named(&kept.color));
         self.groups.fold(id, kept.folded);
-        let looks = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+        let looks = crate::looks::ids(self.user_config());
         self.groups.set_theme(id, kept.theme.clone().filter(|t| looks.contains(t)));
         id
     }

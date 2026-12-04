@@ -2,7 +2,7 @@
 
 # Working in the terminal
 
-Scrolling back, Caps Lock, naming tabs, groups of tabs, the tab sidebar, split panes, the command palette,
+Scrolling back, Caps Lock, naming tabs, groups of tabs, the tab sidebar, windows, split panes, the command palette,
 recording the terminal, finding in the scrollback, the command history and
 Flow's help.
 
@@ -204,15 +204,18 @@ pills it joins that group, and over a loose pill, past the last, or in
 the outer quarter of a group's first or last pill it lands loose, a line
 between the pills (in the group's color where it would join one)
 showing where. A pill can be dropped in a pinned sidebar, and a row from
-the sidebar in the title bar. Esc while dragging, or letting go away
-from both, leaves it where it was; `⌥↑` and `⌥↓` move the row with the
-keys.
+the sidebar in the title bar. Dragged well past the window's edge, a tab
+or a group is torn out into a window of its own, or dropped into another
+Flow window (see [Windows](#windows)). Esc while dragging, or letting go
+elsewhere in the window, leaves it where it was; `⌥↑` and `⌥↓` move the
+row with the keys.
 
 A tab's **×**, here or in the title bar, `⌘W` (`Ctrl+Shift+W`) and a
 pane's **✕** close it at once while it waits at its prompt. Where something
 runs in it, a toast says what, and the same again within a few seconds
-closes it. Closing the last tab from its row here quits Flow, so it says
-so first, and the same again quits.
+closes it. A window's last tab closing closes the window; in Flow's last
+window, closing it from its row here quits Flow, so it says so first, and
+the same again quits.
 
 **Pinned**, it stays out beside the terminal, which narrows to make room
 for it: click the pin at its foot, or choose **Pinned** for **Tab
@@ -237,6 +240,72 @@ closes them; where the group holds every tab, closing it quits Flow, so it
 always asks twice.
 
 ![The tab sidebar over the terminal, a group of two, a folded one, and a split tab's panes](../screenshots/tab-sidebar.png)
+
+## Windows
+
+Flow can have several windows, each with its own tabs, groups and tab
+sidebar. One Flow keeps them all, so a tab moved from one window to
+another keeps its shell and whatever runs in it.
+
+`⌘N` on the Mac (also **Shell → New Window**) or `Ctrl+Shift+N` elsewhere
+opens a window beside the one in front, as big as it and a title bar's
+height down and to the right, with a tab of Settings' shell in the folder
+of the tab in front.
+
+Drag a tab's pill, a tab's row in the sidebar or a group's header well
+past the window's edge and let go, and it opens in a window of its own,
+still running, as big as the window it left, its title bar under the
+pointer. A group goes whole, still a group; a tab dragged out of its group
+alone leaves the group, keeping the group's theme as its own. Flow can't
+draw outside its windows, so past the edge the pointer says it (a plus,
+where the system shows it), and the window opens as you let go; coming
+back in, or Esc, calls it off. A window's only tab, or a group holding
+every tab, doesn't tear out, since that would only move the window.
+
+Drag it over another Flow window's title bar, or its sidebar where it's
+pinned, and a line there shows where it will land, as within a window,
+its name beside the pointer; let go, and it goes in among that window's
+tabs, and that window comes in front with it. A group lands between
+groups and loose tabs. A window left with no tab closes. A tab keeps its
+number where the window it joins has none of that shell's with it, else
+takes the lowest free one.
+
+**Move Tab to New Window** does the same from the keys or a click, into
+a window beside this one: in the Mac's **Window** menu, the [command
+palette](#the-command-palette), and a tab's **…** in its pill or its row
+(**Move to New Window**), where a group's header has it too. It has no key
+at first; [Settings' Keys](settings.md) can give it one.
+
+The assistant's conversation is every window's: its panel opens in any
+of them, and the commands it runs go to the pane in front of the window
+last in front. The menus act on the window in front. Settings opens in
+one window at a time: opened in another, it closes in the first. The tab
+sidebar's being pinned and its width are settings every window follows.
+
+Closing a window (its close box, or the system's) ends its tabs, asking
+first where something runs in one, as closing a tab does: a toast says
+what, and closing it again within a few seconds ends it. Closing the last
+window quits Flow and keeps its tabs, as Flow always has, and quitting
+keeps every window's. The next start opens every window again, each with
+its tabs, at its size and place, the one last in front in front; a place
+no screen holds any more is left to the system. With **Reopen tabs at
+start** off, the first window still comes back to its size and place.
+**Restart** ends every window's tabs and opens each again in the window it
+was in.
+
+The [hotkey](settings.md) drops down and puts away the window last in
+front, or the one it dropped while that's down; the others stay ordinary
+windows. On the Mac, putting Flow away hides every window. **Always on
+top** keeps every window on top. Each window is titled by its tab in
+front ("bash 2 — Flow"), as the Mac's **Window** menu, Mission Control,
+the taskbar and screen readers name it.
+
+Wayland doesn't tell a program where its windows are. There a tab let go
+outside its window goes into another Flow window where the pointer comes
+in over that window's title bar or pinned sidebar just after, and
+otherwise opens in a window of its own where the compositor puts it.
+
+![Two Flow windows side by side, a tab on its way from the first into the second](../screenshots/tear-out.png)
 
 ## Split panes
 

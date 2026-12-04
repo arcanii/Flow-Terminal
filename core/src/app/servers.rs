@@ -958,7 +958,7 @@ impl App {
     /// The user is told a server asks something, by the system where Flow
     /// is behind.
     fn tell_of_ask(&self, server: &str) {
-        if !self.focused {
+        if !self.flow_focused() {
             self.notify_assistant(&tf("notify.server_asks", &[("server", &server)]));
         }
     }

@@ -178,7 +178,7 @@ impl App {
             McpAsk::Command { .. } => tf("outside.command_title", &[("app", &key.name)]),
         };
         self.outside.cards.push(Card { ui: McpCard { app: key.name.clone(), host: key.path.clone(), ask }, key, conn, waiting });
-        if !self.focused {
+        if !self.flow_focused() {
             if let Some(window) = self.window.as_ref() {
                 self.platform.notify(window, crate::APP_NAME, &title, 0);
             }
@@ -407,7 +407,7 @@ impl App {
                     })?,
                     None => self.default_profile(),
                 };
-                let themes = crate::looks::ids(self.base.as_ref().unwrap_or(&self.config));
+                let themes = crate::looks::ids(self.user_config());
                 let look = match args["theme"].as_str() {
                     Some(theme) if themes.iter().any(|id| id == theme) => Some(theme.to_string()),
                     Some(theme) => return Err(format!("Flow has no theme {theme}. Its themes: {}.", themes.join(", "))),

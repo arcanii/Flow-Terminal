@@ -4,8 +4,9 @@
 
 Screen readers read Flow: VoiceOver on the Mac, Narrator (and other UI
 Automation readers) on Windows, and Orca on Linux. Flow draws everything
-itself, so it tells the reader what's on screen through AccessKit: the
-window, named for the tab in front; the title bar's buttons and the tabs,
+itself, so it tells the reader what's on screen through AccessKit: each
+of its [windows](terminal.md#windows), named for its tab in front (and the
+system's own window list naming it so too); the title bar's buttons and the tabs,
 the one in front selected; the terminal's rows in view as text, the cursor
 as the caret, each pane of a split tab a terminal of its own; the
 assistant's conversation and its input, its last reply read out once it's

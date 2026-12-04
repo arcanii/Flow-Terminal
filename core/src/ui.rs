@@ -1530,8 +1530,9 @@ pub fn draw(c: &mut Canvas<'_>, v: &View<'_>) -> Drawn {
             draw_row_menu(c, v, menu, pill, true, &mut hits);
         }
     }
-    // The name of a tab or a group being dragged, beside the pointer.
-    if let Some(d) = &v.tab_drag {
+    // The name of a tab or a group being dragged, beside the pointer,
+    // while it's in the window: torn out past its edge, it can't be drawn.
+    if let Some(d) = v.tab_drag.as_ref().filter(|_| (0.0..v.layout.width).contains(&v.hover.0) && (0.0..v.layout.height).contains(&v.hover.1)) {
         draw_drag_name(c, v, &d.name);
     }
     if let Some(panel) = v.history {

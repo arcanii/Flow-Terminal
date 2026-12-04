@@ -8,7 +8,7 @@ use crate::ai::Provider;
 use crate::render::palette::{self, Ink};
 use crate::APP_ID;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub ui: UiConfig,
@@ -195,6 +195,46 @@ pub struct OpenTabs {
     /// update), which reopens them whatever `shell.reopen_tabs` says, as
     /// Restart does.
     pub restart: bool,
+    /// The size and place of the window these tabs are in, the one last in
+    /// front; none from a Flow before it had several windows, which opens
+    /// it at Settings' size.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<OpenWindow>,
+    /// Flow's other windows, each with its tabs; none from a Flow before it
+    /// had several. An older Flow reads the first window alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<OpenWindowTabs>,
+}
+
+/// One of Flow's windows in `tabs.json`: its tabs, their groups, the one
+/// in front, and its size and place. The window last in front is
+/// [`OpenTabs`]' own top level, the others its `windows`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenWindowTabs {
+    pub tabs: Vec<OpenTab>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<OpenGroup>,
+    pub active: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<OpenWindow>,
+}
+
+/// A window's size and place in `tabs.json`, to open it again as it was.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenWindow {
+    /// Its inside, in points.
+    pub width: f64,
+    pub height: f64,
+    /// Its outside's top left among the screens, in pixels; none where
+    /// the system doesn't say (Wayland, which places windows itself).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub y: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub maximized: bool,
 }
 
 /// One of [`OpenTabs`]: its shell profile's id and label (the label tells
@@ -272,6 +312,25 @@ pub struct PaneTheme {
 }
 
 impl OpenTabs {
+    /// Every window kept, the one last in front first.
+    pub fn every_window(&self) -> Vec<OpenWindowTabs> {
+        let first = OpenWindowTabs { tabs: self.tabs.clone(), groups: self.groups.clone(), active: self.active, window: self.window };
+        std::iter::once(first).chain(self.windows.iter().cloned()).filter(|w| !w.tabs.is_empty()).collect()
+    }
+
+    /// Kept from each window's, the one last in front first: it's the
+    /// file's top level, which a Flow before several windows reads.
+    pub fn of_windows(windows: Vec<OpenWindowTabs>, restart: bool) -> OpenTabs {
+        let mut windows = windows.into_iter().filter(|w| !w.tabs.is_empty());
+        let Some(first) = windows.next() else { return OpenTabs { restart, ..OpenTabs::default() } };
+        OpenTabs { tabs: first.tabs, groups: first.groups, active: first.active, restart, window: first.window, windows: windows.collect() }
+    }
+
+    /// Every window's tabs, each window's own first.
+    fn every_tab(&mut self) -> impl Iterator<Item = &mut OpenTab> {
+        self.tabs.iter_mut().chain(self.windows.iter_mut().flat_map(|w| w.tabs.iter_mut()))
+    }
+
     fn path() -> PathBuf {
         config_dir().join("tabs.json")
     }
@@ -286,7 +345,7 @@ impl OpenTabs {
     /// take it opaque (`looks::bring_own_glass_up`), at 0.1.36's first
     /// start.
     pub fn bring_glass_up(&mut self) {
-        for tab in &mut self.tabs {
+        for tab in self.every_tab() {
             let panes = tab.more.iter_mut().filter_map(|p| p.theme.as_mut()?.own.as_mut());
             for own in tab.own.iter_mut().chain(panes) {
                 crate::looks::bring_own_glass_up(own);
@@ -297,7 +356,7 @@ impl OpenTabs {
     /// Brings the tabs' and panes' own looks up to date, as a config's is
     /// (`looks::fill_in_own_opacity`).
     fn fill_in(&mut self) {
-        for tab in &mut self.tabs {
+        for tab in self.every_tab() {
             let panes = tab.more.iter_mut().filter_map(|p| p.theme.as_mut()?.own.as_mut());
             for own in tab.own.iter_mut().chain(panes) {
                 crate::looks::fill_in_own_opacity(own);
@@ -365,7 +424,7 @@ impl UpdateChecks {
 }
 
 /// Flow's sounds (`sound.rs`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SoundConfig {
     /// Flow's own sounds at all; off until turned on. The bell follows `bell`.
@@ -402,7 +461,7 @@ impl Default for SoundConfig {
 }
 
 /// The command history (`history.rs`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HistoryConfig {
     /// Keep the commands run in Flow's tabs, to search them.
@@ -415,7 +474,7 @@ impl Default for HistoryConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     /// The interface's language: "auto" (the system's, if Flow has it), or a
@@ -461,7 +520,7 @@ pub struct UiConfig {
     pub notify_after: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FontConfig {
     /// Preferred font families, first match wins.
@@ -472,7 +531,7 @@ pub struct FontConfig {
 
 /// The terminal's own colors, as "#RRGGBB". Programs that color their output
 /// still pick their own; a value that doesn't parse falls back to the default.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ColorConfig {
     /// Text that programs leave uncolored.
@@ -499,7 +558,7 @@ pub struct ColorConfig {
 
 /// The terminal's cursor as it starts and as programs reset it. Programs can
 /// still change both while they run, as Vim does in insert mode.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CursorConfig {
     /// "block", "underline" or "bar".
@@ -511,7 +570,7 @@ pub struct CursorConfig {
     pub speed: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShellConfig {
     /// Shell profile id to start with ("cmd", "powershell", "bash", "zsh", ...).
@@ -536,7 +595,7 @@ pub struct ShellConfig {
     pub scrollbar: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
     /// Who answers: anthropic | openai | gemini
@@ -641,7 +700,7 @@ impl AiConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FxConfig {
     /// Master switch for the liquid simulation.
@@ -693,7 +752,7 @@ pub struct FxConfig {
 }
 
 /// The parts of the CRT look, each scaled by fx.crt.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CrtConfig {
     /// How dark every other line gets, 0..1 (0.5 is half brightness).
@@ -783,7 +842,7 @@ impl CrtPreset {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowConfig {
     pub width: u32,
@@ -1231,6 +1290,66 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A window's tabs for the tests: `n` of zsh, the last in front.
+    fn window_of(shell: &str, n: usize, window: Option<OpenWindow>) -> OpenWindowTabs {
+        let tabs = (0..n).map(|k| OpenTab { shell: shell.into(), number: k + 1, ..Default::default() }).collect();
+        OpenWindowTabs { tabs, active: n - 1, window, ..Default::default() }
+    }
+
+    #[test]
+    fn every_window_is_kept_with_its_size_and_place_and_read_back() {
+        let first = OpenWindow { width: 1200.0, height: 800.0, x: Some(40), y: Some(60), maximized: false };
+        let second = OpenWindow { width: 900.0, height: 600.0, x: Some(2600), y: Some(300), maximized: true };
+        // Wayland says no place.
+        let third = OpenWindow { width: 700.0, height: 500.0, x: None, y: None, maximized: false };
+        let mut grouped = window_of("bash", 2, Some(second));
+        grouped.groups = vec![OpenGroup { name: "Web".into(), color: "teal".into(), ..Default::default() }];
+        grouped.tabs[1].group = Some(0);
+        let windows = vec![window_of("zsh", 3, Some(first)), grouped, window_of("fish", 1, Some(third))];
+        let kept = OpenTabs::of_windows(windows.clone(), false);
+        // The first window is the file's top level, the others after it.
+        assert_eq!((kept.tabs.len(), kept.active, kept.window, kept.windows.len()), (3, 2, Some(first), 2));
+        let text = serde_json::to_string(&kept).unwrap();
+        let back: OpenTabs = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, kept);
+        assert_eq!(back.every_window(), windows);
+        // No place and not maximized are left out.
+        assert!(!text.contains("\"x\":null") && text.matches("maximized").count() == 1);
+        // A window with no tabs isn't kept.
+        let empty = OpenWindowTabs { window: Some(third), ..Default::default() };
+        let kept = OpenTabs::of_windows(vec![empty, window_of("zsh", 1, None)], true);
+        assert_eq!((kept.tabs.len(), kept.window, kept.windows.len(), kept.restart), (1, None, 0, true));
+    }
+
+    #[test]
+    fn a_tabs_json_from_before_several_windows_opens_as_one_window() {
+        let old = r#"{"tabs":[{"shell":"zsh","label":"zsh"},{"shell":"bash","label":"bash"}],"active":1,"restart":false}"#;
+        let read: OpenTabs = serde_json::from_str(old).unwrap();
+        let windows = read.every_window();
+        assert_eq!(windows.len(), 1);
+        assert_eq!((windows[0].tabs.len(), windows[0].active, windows[0].window), (2, 1, None));
+        // And one with no tabs, none at all.
+        assert!(OpenTabs::default().every_window().is_empty());
+    }
+
+    #[test]
+    fn a_flow_from_before_several_windows_reads_the_first_window_alone() {
+        // OpenTabs as Flow 0.1.50 had it.
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Older {
+            tabs: Vec<OpenTab>,
+            groups: Vec<OpenGroup>,
+            active: usize,
+            restart: bool,
+        }
+        let first = OpenWindow { width: 1200.0, height: 800.0, x: Some(0), y: Some(0), maximized: false };
+        let kept = OpenTabs::of_windows(vec![window_of("zsh", 2, Some(first)), window_of("bash", 3, Some(first))], false);
+        let older: Older = serde_json::from_str(&serde_json::to_string(&kept).unwrap()).unwrap();
+        assert_eq!((older.tabs.len(), older.active, older.groups.len(), older.restart), (2, 1, 0, false));
+        assert!(older.tabs.iter().all(|t| t.shell == "zsh"));
+    }
 
     #[test]
     fn open_tabs_and_panes_wearing_a_machine_take_its_glass_opaque_as_theyre_read() {

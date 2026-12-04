@@ -148,7 +148,7 @@ impl Recent {
 
 /// Flow's commands, in the menus' words; their keys are as they're bound
 /// (`keys.rs`).
-const COMMANDS: [(Command, &str); 42] = [
+const COMMANDS: [(Command, &str); 44] = [
     (Command::NewTab, "menu.new_tab"),
     (Command::CloseTab, "menu.close_tab"),
     (Command::NextTab, "menu.next_tab"),
@@ -157,6 +157,8 @@ const COMMANDS: [(Command, &str); 42] = [
     (Command::RenameTab, "menu.rename_tab"),
     (Command::NewGroup, "menu.new_group"),
     (Command::TabSidebar, "menu.tab_sidebar"),
+    (Command::NewWindow, "menu.new_window"),
+    (Command::MoveTabToNewWindow, "menu.move_tab_to_new_window"),
     (Command::SplitRight, "menu.split_right"),
     (Command::SplitDown, "menu.split_down"),
     (Command::Find, "menu.find"),

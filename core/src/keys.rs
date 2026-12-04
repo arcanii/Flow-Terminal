@@ -466,7 +466,7 @@ const RECORD_ELSEWHERE: &[&str] = if cfg!(windows) { &["ctrl+alt+shift+r"] } els
 /// Every key Flow has, in the order Settings and help list them. The
 /// defaults are the keys Flow had before they could be changed, which a
 /// test holds them to.
-pub const TABLE: [Entry; 45] = [
+pub const TABLE: [Entry; 47] = [
     cmd("new_tab", Command::NewTab, "menu.new_tab", Group::Tabs, &["cmd+t"], &["ctrl+shift+t"]),
     cmd("close_tab", Command::CloseTab, "menu.close_tab", Group::Tabs, &["cmd+w"], &["ctrl+shift+w"]),
     cmd("next_tab", Command::NextTab, "menu.next_tab", Group::Tabs, &["cmd+shift+]", "ctrl+tab"], &["ctrl+tab"]),
@@ -476,6 +476,8 @@ pub const TABLE: [Entry; 45] = [
     cmd("rename_tab", Command::RenameTab, "menu.rename_tab", Group::Tabs, &[], &[]),
     cmd("new_group", Command::NewGroup, "menu.new_group", Group::Tabs, &[], &[]),
     cmd("tab_sidebar", Command::TabSidebar, "menu.tab_sidebar", Group::Tabs, &["cmd+shift+s"], &["ctrl+shift+s"]),
+    cmd("new_window", Command::NewWindow, "menu.new_window", Group::Tabs, &["cmd+n"], &["ctrl+shift+n"]),
+    cmd("move_tab_to_new_window", Command::MoveTabToNewWindow, "menu.move_tab_to_new_window", Group::Tabs, &[], &[]),
     cmd("split_right", Command::SplitRight, "menu.split_right", Group::Tabs, &["cmd+d"], &["ctrl+shift+d"]),
     cmd("split_down", Command::SplitDown, "menu.split_down", Group::Tabs, &["cmd+shift+d"], &["ctrl+alt+shift+d"]),
     Entry { name: "move_between_panes", does: Does::Panes, words: "keys.move_between_panes", group: Group::Tabs, mac: &["cmd+alt"], other: &["ctrl+alt"] },
@@ -1083,7 +1085,7 @@ mod tests {
     #[test]
     fn the_defaults_are_the_keys_flow_had_on_each_system() {
         let record = if cfg!(windows) { "Ctrl+Alt+Shift+R" } else { "Ctrl+Alt+Shift+V" };
-        let had: [(&str, &str, &str); 45] = [
+        let had: [(&str, &str, &str); 47] = [
             ("new_tab", "⌘T", "Ctrl+Shift+T"),
             ("close_tab", "⌘W", "Ctrl+Shift+W"),
             ("next_tab", "⇧⌘], ⌃Tab", "Ctrl+Tab"),
@@ -1093,6 +1095,8 @@ mod tests {
             ("rename_tab", "", ""),
             ("new_group", "", ""),
             ("tab_sidebar", "⇧⌘S", "Ctrl+Shift+S"),
+            ("new_window", "⌘N", "Ctrl+Shift+N"),
+            ("move_tab_to_new_window", "", ""),
             ("split_right", "⌘D", "Ctrl+Shift+D"),
             ("split_down", "⇧⌘D", "Ctrl+Alt+Shift+D"),
             ("move_between_panes", "⌥⌘←→↑↓", "Ctrl+Alt+←→↑↓"),
@@ -1266,21 +1270,21 @@ mod tests {
     fn a_command_given_another_key_keeps_those_it_had() {
         let mut b = Bindings::defaults(true);
         let (new_tab, find) = (at("new_tab"), at("find"));
-        // ⌘N beside ⌘T: both open a tab, the first the one the menus show.
-        let (keys, offer) = b.offer_as(new_tab, chord("cmd+n"), None, Mode::Add);
+        // ⌘J beside ⌘T: both open a tab, the first the one the menus show.
+        let (keys, offer) = b.offer_as(new_tab, chord("cmd+j"), None, Mode::Add);
         assert_eq!(offer, Offer::Fine { shells: false });
         b.put(new_tab, keys);
-        assert_eq!(b.label_at(new_tab), "⌘T, ⌘N");
-        assert_eq!(b.chords(Command::NewTab), [chord("cmd+t"), chord("cmd+n")]);
+        assert_eq!(b.label_at(new_tab), "⌘T, ⌘J");
+        assert_eq!(b.chords(Command::NewTab), [chord("cmd+t"), chord("cmd+j")]);
         // One it has already changes nothing.
-        let (keys, offer) = b.offer_as(new_tab, chord("cmd+n"), None, Mode::Add);
-        assert_eq!((keys, offer), (Keys::Chords(vec![chord("cmd+t"), chord("cmd+n")]), Offer::Fine { shells: false }));
+        let (keys, offer) = b.offer_as(new_tab, chord("cmd+j"), None, Mode::Add);
+        assert_eq!((keys, offer), (Keys::Chords(vec![chord("cmd+t"), chord("cmd+j")]), Offer::Fine { shells: false }));
         // Another's is taken, never swapped: nothing of New Tab's is given up.
         let (keys, offer) = b.offer_as(new_tab, chord("cmd+f"), None, Mode::Add);
         assert_eq!(offer, Offer::Taken { other: find, swap: false });
         b.take_from(find, new_tab, &keys);
         b.put(new_tab, keys);
-        assert_eq!((b.label_at(new_tab).as_str(), b.chords(Command::Find)), ("⌘T, ⌘N, ⌘F", &[][..]));
+        assert_eq!((b.label_at(new_tab).as_str(), b.chords(Command::Find)), ("⌘T, ⌘J, ⌘F", &[][..]));
         // Refused as a change is; a family changes its modifiers whatever
         // the mode.
         assert_eq!(b.offer_as(new_tab, chord("cmd+q"), None, Mode::Add).1, Offer::Refused(Why::System));
@@ -1289,7 +1293,7 @@ mod tests {
         // Written as the list the config takes.
         let mut changes = BTreeMap::new();
         b.write(new_tab, &mut changes);
-        assert_eq!(changes.get("new_tab"), Some(&KeySetting::Many(vec!["cmd+t".into(), "cmd+n".into(), "cmd+f".into()])));
+        assert_eq!(changes.get("new_tab"), Some(&KeySetting::Many(vec!["cmd+t".into(), "cmd+j".into(), "cmd+f".into()])));
     }
 
     #[test]

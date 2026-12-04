@@ -109,6 +109,10 @@ pub enum Command {
     NewGroup,
     /// The tab sidebar out over the terminal, or in (`tab_sidebar`).
     TabSidebar,
+    /// A new window, with a tab of Settings' shell in it.
+    NewWindow,
+    /// The tab in front taken out into a window of its own.
+    MoveTabToNewWindow,
     /// Efficient mode on or off.
     ToggleEfficient,
     /// The window kept on top of every other, or not (`window.on_top`).

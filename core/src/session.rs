@@ -70,10 +70,13 @@ impl Dimensions for GridSize {
 type Sink = Arc<dyn Fn(UserEvent) + Send + Sync>;
 
 /// Coalesces wakeups so a flood of output produces one redraw request.
+/// A session's own ([`Waker::of_session`]) also notes that it woke Flow, so
+/// only the window holding it draws again.
 #[derive(Clone)]
 pub struct Waker {
     sink: Sink,
     pending: Arc<AtomicBool>,
+    own: Option<Arc<AtomicBool>>,
 }
 
 impl Waker {
@@ -83,9 +86,22 @@ impl Waker {
         })
     }
     pub fn from_fn(f: impl Fn(UserEvent) + Send + Sync + 'static) -> Self {
-        Self { sink: Arc::new(f), pending: Arc::new(AtomicBool::new(false)) }
+        Self { sink: Arc::new(f), pending: Arc::new(AtomicBool::new(false)), own: None }
+    }
+    /// This waker for one session, noting each time it wakes Flow
+    /// ([`Waker::woke`]).
+    pub fn of_session(&self) -> Self {
+        Self { own: Some(Arc::new(AtomicBool::new(false))), ..self.clone() }
+    }
+    /// Whether this session's waker woke Flow since this was last asked.
+    pub fn woke(&self) -> bool {
+        self.own.as_ref().is_some_and(|own| own.swap(false, Ordering::AcqRel))
     }
     pub fn wake(&self) {
+        // Noted first: Flow clears `pending` before it asks whose it was.
+        if let Some(own) = &self.own {
+            own.store(true, Ordering::Release);
+        }
         if !self.pending.swap(true, Ordering::AcqRel) {
             (self.sink)(UserEvent::Wake);
         }
@@ -1220,9 +1236,18 @@ pub struct Session {
     /// (`flow_command::TAB_KEY`), so the `flow` command's asks for a tab
     /// are told from output that only looks like one.
     key: String,
+    /// The session's own waker ([`Waker::of_session`] where Flow gave one),
+    /// to ask whether it woke Flow.
+    wakes: Waker,
 }
 
 impl Session {
+    /// Whether this session's output (or its shell's end) woke Flow since
+    /// this was last asked, so the window holding it draws again.
+    pub fn woke(&self) -> bool {
+        self.wakes.woke()
+    }
+
     /// Starts the shell and reads what it writes.
     pub fn spawn(
         id: SessionId,
@@ -1323,7 +1348,7 @@ impl Session {
         let killer = child.clone_killer();
         let pid = child.process_id();
 
-        let exit_waker = waker;
+        let exit_waker = waker.clone();
         std::thread::Builder::new()
             .name(format!("pty-wait-{id}"))
             .spawn(move || {
@@ -1332,7 +1357,7 @@ impl Session {
             })?;
 
         let pty = Arc::new(Mutex::new(Pty { master: pair.master, heard: false, held: None }));
-        Ok(Self { id, profile, emu, state, writer, ink, pid, pty, killer, size, grid, scrollback, images, models, cell, _pipe: pipe, _first: first, unread, key })
+        Ok(Self { id, profile, emu, state, writer, ink, pid, pty, killer, size, grid, scrollback, images, models, cell, _pipe: pipe, _first: first, unread, key, wakes: waker })
     }
 
     /// The pane's own secret (`flow_command::TAB_KEY`).

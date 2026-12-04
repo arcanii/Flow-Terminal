@@ -538,6 +538,10 @@ pub struct Renderer {
     /// Textures of the images programs showed, by [`Image::texture`]: an
     /// animation's one holds whichever of its frames was last drawn.
     image_textures: HashMap<u64, ImageTexture>,
+    /// Pictures gone since the last frame (`graphics::take_gone`, which
+    /// Flow takes once and hands every window's renderer), whose textures
+    /// go at the next frame.
+    gone: Vec<u64>,
     /// The 3D models programs placed, drawn into their pictures' textures.
     models: models::Models,
     /// How long the GPU takes over frames, while what shows it shows.
@@ -808,6 +812,7 @@ impl Renderer {
             fixed_step: None,
             stepped: 0.0,
             image_textures: HashMap::new(),
+            gone: Vec::new(),
             models,
             clock,
             can_record,
@@ -920,6 +925,12 @@ impl Renderer {
             Some(c) => c.take(&self.device),
             None => Vec::new(),
         }
+    }
+
+    /// Notes pictures gone (`graphics::take_gone`), whose textures go at the
+    /// next frame unless it still draws them.
+    pub fn forget_images(&mut self, serials: &[u64]) {
+        self.gone.extend_from_slice(serials);
     }
 
     pub fn set_vsync(&mut self, on: bool) {
@@ -1209,7 +1220,7 @@ impl Renderer {
         // A model's picture drawn anew at another size frees the old one now,
         // and so does a picture that's gone (sent again, or deleted), an
         // animation once the last of its frames is.
-        for serial in self.models.take_replaced().into_iter().chain(crate::graphics::take_gone()) {
+        for serial in self.models.take_replaced().into_iter().chain(std::mem::take(&mut self.gone)) {
             if !images.iter().any(|b| b.image.texture() == serial) {
                 self.image_textures.remove(&serial);
             }
