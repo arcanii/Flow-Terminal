@@ -314,6 +314,21 @@ grabs the pointer). On the Mac, winit's view class answers
   (`TearWait`, `take_torn_out` from `CursorMoved`, `tend_tear_wait` from
   `about_to_wait`). (`xdg_toplevel_drag`, which lets a window follow the
   pointer, isn't in winit.)
+- **Tried on Linux's Wayland** for 0.1.51 (2026-12-04, GNOME 50.1's
+  mutter on one 5K screen, in a test copy): a tab or a group let go over
+  the desktop opens in a window of its own where mutter puts it, centred
+  there since GNOME's `center-new-windows` is on, never where it was let
+  go. Every drop aimed at another window's title bar or pinned sidebar
+  landed, six of six, that window hearing the pointer 0, 0, 0, 135, 191
+  and 239 ms after the let-go, so the quarter second has little to spare
+  for a hand still moving. Let go over another window's terminal, or its
+  sidebar popped out but not pinned, the tab opens a window of its own,
+  as everywhere. `tabs.json` kept every window and its size, and Quit
+  and Settings' Restart brought them back, GNOME placing each afresh.
+  GNOME 50's mutter offers `xdg_toplevel_drag_v1`, which would have the
+  window ride under the pointer and stay where it's let go (BACKLOG.md).
+  X11 (through XWayland) wasn't tried before the release: the user chose
+  to release without it.
 
 ## The picture
 
@@ -348,7 +363,8 @@ scratch HOME and its own `FLOW_MCP_SOCKET`) and committed on their word.
 ## Left out
 
 - A window that follows the pointer while the tab is still held, as
-  Chrome's does: Wayland can't, and the first version opens it at release.
+  Chrome's does: Wayland can only through `xdg_toplevel_drag_v1`, which
+  winit hasn't, and the first version opens it at release.
 - Sharing one wgpu device between windows: each has its own for now.
 - Dragging several picked tabs out at once (a plain press lets them go, as
   within a window).

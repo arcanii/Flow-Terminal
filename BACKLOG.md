@@ -1846,6 +1846,35 @@ by hand; Windows and Linux (X11 and Wayland apart) are still to try.
     Chrome's does. Flow can't draw outside its window, so past the edge
     only the pointer changes and the window opens at release. On Wayland
     it needs `xdg_toplevel_drag`, which winit hasn't.
+  - **On Wayland, the window where it's dropped** (backlogged on
+    2026-12-04, on the user's word, as Linux's 0.1.51 was tried): no
+    Wayland program may place its windows, so a tab torn out there
+    opens where the compositor puts it (`tend_tear_wait`, no place),
+    which GNOME centres where `center-new-windows` is on and otherwise
+    fits where it can: never where the tab was let go. GNOME 50's mutter
+    (libmutter-18) offers `xdg_toplevel_drag_v1`, which Firefox and
+    Chromium tear tabs out with there: the
+    drag becomes a Wayland drag-and-drop (`wl_data_device.start_drag`
+    from the pointer's press, its serial), the new toplevel attached to
+    it with the pointer's offset in it, so it rides under the pointer and
+    stays where it's let go, and a drop onto another of Flow's windows
+    is that window's to hear (which `TearWait` guesses at now). winit
+    0.30 gives none of it (the seat, the press's serial, the
+    `xdg_toplevel`), so it means a Wayland connection of Flow's own
+    beside winit's, through the window's raw handles, in `linux/`
+    behind the `Platform` trait; the window would have to be made while
+    the button is still held, as the tab passes `TEAR_AFTER`, rather
+    than at release. Where the protocol isn't offered, as now.
+  - **A pin for each window's sidebar** (backlogged on 2026-12-04, on
+    the user's word, as Linux's 0.1.51 was tried): the pin is
+    `window.tab_sidebar`, which every window follows
+    (`sidebar_pin_set`, `follow_sidebar_pin`), so pinning one window's
+    sidebar pins every window's. Each window would keep its own (a
+    `per_window!` field, kept in `tabs.json`'s `OpenWindow`, none from
+    0.1.51 taking the setting), the setting only what a new window starts
+    with; Settings' Tab sidebar row and the pin at its foot would then say
+    whether they change this window's or the setting, and the width
+    (`window.tab_sidebar_width`) would be decided with it.
   - One wgpu device for every window: each has its own for now, so a
     second window costs another device's memory.
   - Several picked tabs dragged out at once (a plain press lets them go,
