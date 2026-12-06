@@ -80,6 +80,10 @@ impl Platform for Linux {
         window.set_blur(kind != "none");
     }
 
+    fn instance_descriptor(&self) -> wgpu::InstanceDescriptor {
+        instance(std::env::var_os("WGPU_GL_FENCE_BEHAVIOR").is_some())
+    }
+
     fn shells(&self) -> Vec<ShellProfile> {
         flow_core::shell::unix_profiles()
     }
@@ -272,5 +276,35 @@ impl Platform for Linux {
 
     fn replaced(&self) -> bool {
         updater::replaced()
+    }
+}
+
+/// wgpu's settings for Flow's window. OpenGL, which Flow draws with where
+/// there's no Vulkan driver (a virtual machine's virgl), gets its fences
+/// short-circuited: the GL backend of wgpu 30 never sees virgl's fences
+/// signal, so the first reconfiguring of the surface (a window's resize,
+/// a tab torn out into a window) waits on a queue it thinks busy and
+/// panics, "Failed to wait for GPU to come idle before reconfiguring the
+/// Surface". Vulkan ignores it. `WGPU_GL_FENCE_BEHAVIOR` (normal or
+/// autofinish) has the last word where it's set, `fence_chosen`.
+fn instance(fence_chosen: bool) -> wgpu::InstanceDescriptor {
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    if !fence_chosen {
+        desc.backend_options.gl.fence_behavior = wgpu::GlFenceBehavior::AutoFinish;
+    }
+    desc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opengl_fences_are_short_circuited_unless_the_environment_chooses() {
+        assert_eq!(instance(false).backend_options.gl.fence_behavior, wgpu::GlFenceBehavior::AutoFinish);
+        // Chosen, the descriptor keeps what the environment gave it (Normal
+        // where the test's environment gives none).
+        let kept = wgpu::InstanceDescriptor::new_without_display_handle_from_env().backend_options.gl.fence_behavior;
+        assert_eq!(instance(true).backend_options.gl.fence_behavior, kept);
     }
 }

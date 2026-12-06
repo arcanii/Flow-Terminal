@@ -1553,6 +1553,7 @@ dependencies = [
  "raw-window-handle",
  "rfd",
  "ureq",
+ "wgpu",
  "winit",
  "x11rb",
 ]
