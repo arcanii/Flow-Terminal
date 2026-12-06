@@ -268,9 +268,10 @@ much the same on Windows, macOS and Linux?**
 
 ### Linux
 
-- **System:** x86-64, with glibc 2.31 or newer: Ubuntu 20.04, Debian 11,
-  or anything since. Wayland or X11. There's no Arm64 release yet; Flow
-  [builds from its source](docs/development.md#linux-release) on Arm64.
+- **System:** x86-64 or Arm64 (from 0.1.51), with glibc 2.31 or newer:
+  Ubuntu 20.04, Debian 11, or anything since. Wayland or X11. The Arm64
+  build has been tried only on Wayland, in a virtual machine; Flow also
+  [builds from its source](docs/development.md#linux-release) on either.
 - **Graphics:** Vulkan, with Mesa's drivers or NVIDIA's. Where there's
   only OpenGL, as in some virtual machines, Flow draws with that and its
   glass is opaque; without a GPU, Mesa's lavapipe draws it on the CPU.
@@ -319,7 +320,7 @@ much the same on Windows, macOS and Linux?**
 - **Linux:** from the newest `-linux` release,
   `sudo apt install ./Flow-<version>-linux-amd64.deb` on Debian or Ubuntu,
   or unpack `Flow-<version>-linux-x86_64.tar.gz` and run its `install.sh`
-  on any Linux.
+  on any Linux; on Arm64, the `-linux-arm64.deb` and `-linux-aarch64.tar.gz`.
 
 Installed copies update themselves, and Flow refuses any update that isn't
 signed with its key. [Install](docs/manual/install.md) has the details for each

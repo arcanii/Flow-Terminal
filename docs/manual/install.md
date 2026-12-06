@@ -40,14 +40,17 @@ brew install --cask arcanii/flow/flow-terminal
 - Programs you run in Flow ask for things like the camera or your Documents
   folder in Flow's name, as they would in Terminal.
 
-**Linux (x86-64; Wayland or X11; Ubuntu 20.04, Debian 11 or anything
-since, with glibc 2.31 or newer):** download from the newest `-linux`
+**Linux (x86-64 or Arm64; Wayland or X11; Ubuntu 20.04, Debian 11 or
+anything since, with glibc 2.31 or newer):** download from the newest `-linux`
 release on the [releases page](https://github.com/arcanii/Flow-releases/releases).
 On Debian or Ubuntu, `sudo apt install ./Flow-<version>-linux-amd64.deb`
-installs it for every user, and `sudo apt remove flow-terminal` takes it
-away. On any Linux, unpack `Flow-<version>-linux-x86_64.tar.gz` and run its
-`install.sh`. There's no Arm64 release yet: `linux/scripts/package.sh` makes
-one from the source on an Arm64 Linux (see [Linux release](../development.md#linux-release)).
+(`-linux-arm64.deb` on Arm64) installs it for every user, and
+`sudo apt remove flow-terminal` takes it away. On any Linux, unpack
+`Flow-<version>-linux-x86_64.tar.gz` (`-linux-aarch64.tar.gz` on Arm64) and
+run its `install.sh`. The Arm64 builds begin with 0.1.51, and have been tried
+only on Wayland, in a virtual machine (see [Status](../status.md)).
+`linux/scripts/package.sh` makes either from the source on a Linux of its
+own architecture (see [Linux release](../development.md#linux-release)).
 
 - `install.sh` installs into `~/.local` and needs no root: Flow goes in
   `~/.local/bin`, `flow-help`, `flow-settings` and `flowapp` in

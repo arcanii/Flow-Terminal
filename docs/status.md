@@ -1243,6 +1243,24 @@ What's planned next is in [BACKLOG.md](../BACKLOG.md).
   good under XWayland, which hears keys only while an X11 window has them,
   so from 0.1.40 Flow has none on Wayland or XWayland, and Settings says so
 
+**Tested on Linux (Ubuntu 26.04, Arm64, GNOME on Wayland, in a virtual machine; 0.1.51, build 2076):**
+- build, the workspace's unit tests (1279), the ignored tests and both
+  clippy runs, as on x86-64, with nothing installed but Rust and a C
+  compiler; the ignored test that installs the published release as an
+  update would, against the Arm64 feed (the tarball and the .deb, each
+  checked with Flow's key)
+- `package.sh --updates`: every program an aarch64 ELF needing glibc 2.30
+  at most, the .deb `arm64` and `flow-terminal` 0.1.51.2076, and
+  `install.sh --prefix` into a scratch folder
+- live windows, in a test copy and in the installed one: the glass
+  opaque and its slider without effect, because the virtual GPU gives
+  only OpenGL (virgl); a resize and a tab torn out into a window of its
+  own, which stopped Flow with a panic before build 2076's short-circuiting
+  of OpenGL's fences; three windows coming back from the tabs saved for them
+- not tried on Arm64: an X11 session, with that fix or without, a real
+  Arm64 GPU and Vulkan on it, the Arm64 build updating itself through
+  About, and the dock's icon for the installed copy
+
 **Not tested yet:**
 - searching Settings in Japanese through an input method on Linux (IBus
   with Mozc, Fcitx): the Ubuntu computer has none installed
