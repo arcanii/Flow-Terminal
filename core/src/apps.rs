@@ -386,9 +386,21 @@ pub fn newer(a: &str, b: &str) -> bool {
 }
 
 /// The version a program says it is, run as `program --version`
-/// ([`version_in`]); none where it doesn't run or says nothing.
+/// ([`version_in`]); none where it doesn't run or says nothing. On Linux
+/// a program just written is busy while a child another thread forked
+/// then holds it open, until that child execs, so a busy one is tried
+/// again for a moment.
 pub fn version_of(program: &Path) -> Option<String> {
-    let out = Command::new(program).arg("--version").output().ok()?;
+    let mut tries = 0;
+    let out = loop {
+        match Command::new(program).arg("--version").output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            out => break out.ok()?,
+        }
+    };
     version_in(&String::from_utf8_lossy(&out.stdout))
 }
 
