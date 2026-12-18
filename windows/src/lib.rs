@@ -75,6 +75,10 @@ impl Platform for Windows {
         system::power()
     }
 
+    fn has_battery(&self) -> bool {
+        system::has_battery()
+    }
+
     fn processes(&self, root: u32) -> Vec<flow_core::resources::Process> {
         processes::processes(root)
     }

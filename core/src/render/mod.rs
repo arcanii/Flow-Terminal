@@ -579,10 +579,12 @@ impl Renderer {
     }
 
     /// `instance` comes from the platform, which knows what gives its
-    /// windows a transparent surface.
+    /// windows a transparent surface, and `gpu` says which of two GPUs to
+    /// draw on (`power_preference`).
     pub fn new(
         window: Arc<Window>,
         mut instance: wgpu::InstanceDescriptor,
+        gpu: wgpu::PowerPreference,
         families: &[String],
         font_px: f32,
         line_height: f32,
@@ -596,7 +598,7 @@ impl Renderer {
         let instance = wgpu::Instance::new(instance);
         let surface = instance.create_surface(window.clone()).context("creating GPU surface")?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference: gpu,
             force_fallback_adapter: false,
             compatible_surface: Some(&surface),
             apply_limit_buckets: false,
@@ -604,7 +606,7 @@ impl Renderer {
         .map_err(|e| anyhow!("no suitable GPU adapter: {e}"))?;
         let info = adapter.get_info();
         let software = info.device_type == wgpu::DeviceType::Cpu;
-        log::info!("GPU: {} ({:?}){}", info.name, info.backend, if software { ", drawing on the CPU" } else { "" });
+        log::info!("GPU: {} ({:?}, {gpu:?} asked for){}", info.name, info.backend, if software { ", drawing on the CPU" } else { "" });
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("flow"),
             required_limits: limits(&adapter),
@@ -1307,6 +1309,20 @@ impl Renderer {
 /// be as big as the adapter allows, for windows wider than 2048 pixels.
 pub(crate) fn limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits())
+}
+
+/// Which of two GPUs Flow draws on: the one that saves power on a computer
+/// with a battery of its own, where waking a laptop's graphics card for a
+/// terminal would cost it; the faster where there's none. A desktop's
+/// screen is often on its graphics card, and drawn on the processor's own
+/// graphics each frame was copied across to it as well: the PC drew on its
+/// Ryzen's integrated Radeon, 8.3 ms a frame, beside an RTX 4090 that drives
+/// its screen. Where there's one GPU, either is that one.
+pub fn power_preference(has_battery: bool) -> wgpu::PowerPreference {
+    match has_battery {
+        true => wgpu::PowerPreference::LowPower,
+        false => wgpu::PowerPreference::HighPerformance,
+    }
 }
 
 /// Gives `image` a texture in `textures`, made the first time it's drawn

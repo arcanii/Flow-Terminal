@@ -80,6 +80,17 @@ pub fn power() -> flow_core::power::Power {
     flow_core::power::windows(status.ACLineStatus, status.SystemStatusFlag)
 }
 
+/// Whether the computer has a battery of its own, as Windows' power status
+/// says; where it can't say, it has one.
+pub fn has_battery() -> bool {
+    let mut status = SYSTEM_POWER_STATUS::default();
+    // SAFETY: writes one SYSTEM_POWER_STATUS.
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 {
+        return true;
+    }
+    flow_core::power::windows_has_battery(status.BatteryFlag)
+}
+
 /// Single spaces only: Intel's names pad with runs of them.
 fn tidy(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")

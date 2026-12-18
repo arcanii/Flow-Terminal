@@ -122,6 +122,15 @@ pub trait Platform: Sync {
         crate::power::Power::Plugged
     }
 
+    /// Whether the computer has a battery of its own, as a laptop has,
+    /// for the GPU each window draws on (`render::power_preference`):
+    /// with one, the GPU that saves power; without, the faster. Where the
+    /// system doesn't say, it has one, so Flow keeps to the GPU that saves
+    /// power, as it always did (the Mac's Apple silicon has one GPU).
+    fn has_battery(&self) -> bool {
+        true
+    }
+
     /// The OS's own id for this computer, which only seeds the workstations'
     /// made-up numbers after `identity` hashes it, so they're the same at
     /// every launch here and different on another computer. None where the

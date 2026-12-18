@@ -1446,6 +1446,7 @@ impl App {
         let mut renderer = Renderer::new(
             window.clone(),
             self.platform.instance_descriptor(),
+            crate::render::power_preference(self.platform.has_battery()),
             &self.config.font.families,
             self.config.font.size * self.scale,
             self.config.font.line_height,

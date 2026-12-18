@@ -3,7 +3,9 @@
 //! plugged in (the Mac's Low Power Mode, Windows' energy saver). Each OS
 //! crate reads its own (`Platform::power`) on a thread of its own; what
 //! they read is turned into a [`Power`] here, Linux's folder of power
-//! supplies read here too, so all of it is tested on any OS.
+//! supplies read here too, so all of it is tested on any OS. And whether
+//! the computer has a battery of its own at all (`Platform::has_battery`),
+//! for the GPU Flow draws on (`render::power_preference`).
 
 use std::fs;
 use std::path::Path;
@@ -78,6 +80,27 @@ pub fn linux(root: &Path) -> Power {
     } else {
         Power::Plugged
     }
+}
+
+/// Windows': whether the computer has a battery of its own, from
+/// `GetSystemPowerStatus`'s battery flag (128 is "no system battery", as
+/// on a desktop). Unknown (255) counts as one, so where Windows can't say,
+/// Flow keeps to the GPU that saves power, as it always did.
+pub fn windows_has_battery(battery_flag: u8) -> bool {
+    battery_flag != 128
+}
+
+/// Linux's: whether the computer has a battery of its own among the power
+/// supplies under `<root>/sys/class/power_supply`. A device's battery (a
+/// wireless mouse's, `scope` "Device") isn't the computer's, nor is a
+/// UPS's; a folder that can't be read has none.
+pub fn linux_has_battery(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root.join("sys/class/power_supply")) else { return false };
+    entries.flatten().any(|entry| {
+        let dir = entry.path();
+        let read = |name: &str| fs::read_to_string(dir.join(name)).map(|s| s.trim().to_string()).unwrap_or_default();
+        read("type") == "Battery" && read("scope") != "Device"
+    })
 }
 
 /// Efficient mode's part that follows the power: how the computer was
@@ -208,6 +231,27 @@ mod tests {
         desktop.supply("ups", &[("type", "UPS"), ("online", "0"), ("status", "Discharging")]);
         assert_eq!(linux(&desktop.0), Power::Plugged);
         assert_eq!(linux(Path::new("/no/such/root")), Power::Plugged);
+    }
+
+    #[test]
+    fn a_computer_has_a_battery_of_its_own_unless_the_system_says_none() {
+        // Windows' flags: high, low, charging, critical; no system battery;
+        // unknown, which counts as one.
+        for flag in [1, 2, 8, 9, 4] {
+            assert!(windows_has_battery(flag), "{flag}");
+        }
+        assert!(!windows_has_battery(128));
+        assert!(windows_has_battery(255));
+        let laptop = Supplies::new("has-battery-laptop");
+        laptop.supply("AC", &[("type", "Mains"), ("online", "1")]);
+        laptop.supply("BAT0", &[("type", "Battery"), ("status", "Charging"), ("scope", "System")]);
+        assert!(linux_has_battery(&laptop.0), "plugged in, it still has one");
+        // A desktop with a wireless mouse's battery and a UPS has none.
+        let desktop = Supplies::new("has-battery-desktop");
+        desktop.supply("hidpp_battery_0", &[("type", "Battery"), ("status", "Discharging"), ("scope", "Device")]);
+        desktop.supply("ups", &[("type", "UPS"), ("online", "1")]);
+        assert!(!linux_has_battery(&desktop.0));
+        assert!(!linux_has_battery(Path::new("/no/such/root")));
     }
 
     #[test]

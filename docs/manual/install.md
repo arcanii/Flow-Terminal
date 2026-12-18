@@ -13,6 +13,9 @@
 - A portable zip comes with each release too. Unzip it and run `flow.exe`.
   Portable copies don't update themselves.
 - On Windows 11 on Arm, the same x64 build runs through Windows' x64 emulation.
+- Flow draws with Direct3D 12. Where a computer has two GPUs, it draws on
+  the faster (a desktop's graphics card) unless the computer has a battery
+  of its own, when it keeps to the one that saves power, as a laptop should.
 
 **macOS 11 or later:** download `Flow-<version>-macos.dmg` from the newest `-macos`
 release on the [releases page](https://github.com/arcanii/Flow-releases/releases),
@@ -62,7 +65,8 @@ own architecture (see [Linux release](../development.md#linux-release)).
   OpenGL, as in some virtual machines, it draws with that, but its glass is
   opaque there. It needs no compute shaders, which VirtualBox's OpenGL
   lacks (0.1.27 wouldn't start there). Without a GPU it draws on the CPU,
-  with Mesa's lavapipe.
+  with Mesa's lavapipe. With two GPUs, it draws on the faster unless the
+  computer has a battery of its own, as on Windows.
 - Sound plays through ALSA's library (`libasound2`, which desktops have),
   which carries it on to PipeWire or PulseAudio; the .deb recommends it, and
   without it Flow and its games are silent.

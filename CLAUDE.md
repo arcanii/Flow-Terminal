@@ -178,7 +178,10 @@ page opened, as About's Release notes does: `Platform::open_url` with
 keeping the window in it, for Settings' Fit window to:
 `Platform::screen_room`, `keep_on_screen`, the Mac's and Windows' (its
 screen's work area, `GetMonitorInfoW`'s `rcWork`), Linux's a taskbar's
-guess, `TASKBAR`; a long
+guess, `TASKBAR`; whether the computer has a battery of its own, for the
+GPU each window asks for, `Platform::has_battery` and
+`render::power_preference`: the faster of two without one, as on a
+desktop with a graphics card, the one that saves power with one; a long
 command done told of, `Platform::notify`; and the drop-down hotkey,
 `register_hotkey`, `drop_down_rect`, `screens`, `set_dropped_down`,
 `bring_forward` and `put_away`: see Notifications and the hotkey). `src/main.rs` is the `flow` binary

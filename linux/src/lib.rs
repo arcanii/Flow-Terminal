@@ -121,6 +121,11 @@ impl Platform for Linux {
         flow_core::power::linux(std::path::Path::new("/"))
     }
 
+    /// From the power supplies in sysfs (`flow_core::power::linux_has_battery`).
+    fn has_battery(&self) -> bool {
+        flow_core::power::linux_has_battery(std::path::Path::new("/"))
+    }
+
     fn processes(&self, root: u32) -> Vec<flow_core::resources::Process> {
         flow_core::resources::linux_live(root)
     }
