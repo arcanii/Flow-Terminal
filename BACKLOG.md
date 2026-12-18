@@ -296,8 +296,14 @@ and Linux (x86-64). Flow's own part:
 ## Hearing: speech to text
 
 Asked for on 2026-11-27: Flow hears the user, speech to text with
-Whisper, so a request can be said rather than typed. Nothing is started;
-what's known:
+Whisper, so a request can be said rather than typed. Designed with the
+user on 2026-12-18 (`docs/design/flow-listen.md`, which moves to its own
+repository once that's made): an app of its own, `flow-listen`
+(arcanii/Flow-Listen), on whisper.cpp with large-v3-turbo, a voice mode
+of the panel that sends what's said once the user stops and reads
+replies aloud through flow-say, approving by voice with high risk asked
+twice, and a video's subtitles. Nothing is built. Some of what was known
+before it changed there; what was known:
 
 - **Where the words go:** into the assistant's input as typed text,
   never sent by themselves, so they can be read and changed first. A
