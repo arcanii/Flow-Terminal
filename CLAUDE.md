@@ -3908,8 +3908,13 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
 - A patch release adds a fourth number to what people see: `patch` under
   `[workspace.metadata.flow]` (`build_number::shown_version`: 0.1.25 with
   `patch = 1` was `version::VERSION` `0.1.25.1`), back to 0 when `version`
-  goes up. It was 0 for 0.1.51, on every system, which brought tabs
-  torn out into windows of their own (`docs/design/tab-tear-out.md`:
+  goes up. It was 1 for 0.1.51.1, Windows alone, which brought drawing
+  on the faster GPU where the computer has no battery
+  (`render::power_preference`) and the glass's noise hashed with
+  integers, so an NVIDIA card draws the clouds and the water without
+  seams (decided 2026-12-19), after 0 for 0.1.51, on every system,
+  which brought tabs torn out into windows of their own
+  (`docs/design/tab-tear-out.md`:
   one Flow with several windows, New Window and Move Tab to New Window,
   a tab dropped into another window's tabs, every window kept in
   `tabs.json`; decided 2026-12-04), the Mac's first. It was 0 for
