@@ -1143,7 +1143,12 @@ proxy.
 - `fs_glass` branches on `G.mode`, which is `Style::shader_mode()`: 0 clouds,
   1 water above, 2 water below, 3 oil, 4 rain, 5 none (plain glass; the app
   runs no simulation or effects for it, see `App::liquid_on`). Binding 4 is
-  the wave texture, or the rain map when raining.
+  the wave texture, or the rain map when raining. Its noise (`vnoise`,
+  `cell_edges`) hashes each lattice point with integers (`pcg2d`,
+  `lattice_hash`), never `fract(sin(…) * 43758.5)`: a driver may work a
+  corner the cells beside it share out a rounding step apart in each, which
+  that sine turns into two values, and an RTX 4090's cut the clouds'
+  ribbons and the water's caustics into straight seams.
 - Efficient mode (`ui.efficient`, `App::efficient`, the title bar's
   `Hit::ToggleEfficient`, whose pill alone reads 🌱e-mode, `title.efficient`,
   everything else keeping Efficient; `Command::ToggleEfficient`) lies over the

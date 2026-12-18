@@ -103,13 +103,38 @@ fn dye_at(uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(tex_main, samp, uv, 0.0).rgb;
 }
 
+// Two random numbers for a lattice point, by integer arithmetic (Jarzynski
+// and Olano's pcg2d), which every GPU does alike. The noise used to hash
+// with fract(sin(dot(p, k)) * 43758.5): a cell's corner is shared with the
+// cells beside it, and a compiler is free to work its dot out as the
+// neighbour's dot plus a constant, a rounding step away, which the sine of
+// a number in the thousands times 43758 makes another value altogether.
+// An RTX 4090's driver did, and the ribbons came apart along the cells'
+// edges in long straight seams.
+fn pcg2d(p: vec2<u32>) -> vec2<u32> {
+    var v = p * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v = v ^ (v >> vec2<u32>(16u));
+    return v;
+}
+
+// Callers pass whole numbers (a cell, offsets, a layer's number), so the
+// rounding is exact.
+fn lattice_hash(p: vec2<f32>) -> vec2<f32> {
+    let v = pcg2d(bitcast<vec2<u32>>(vec2<i32>(round(p))));
+    return vec2<f32>(v >> vec2<u32>(8u)) * (1.0 / 16777216.0);
+}
+
 fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    return lattice_hash(p).x;
 }
 
 fn hash22(p: vec2<f32>) -> vec2<f32> {
-    let q = vec2<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)));
-    return fract(sin(q) * 43758.5453);
+    return lattice_hash(p);
 }
 
 fn vnoise(p: vec2<f32>) -> f32 {
