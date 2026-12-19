@@ -105,6 +105,9 @@ pub(super) struct Voice {
     /// through again after `SILENCE_PAUSE`, up to `SILENCES` in a row.
     sounded: bool,
     silences: u8,
+    /// flow-listen plays Flow's speech (`Told::Ready`'s `plays`), taking it
+    /// out of what it hears: replies are read through it.
+    plays: bool,
     listen_after: Option<Instant>,
     talk: Talk,
     /// When Flow was last called by its name alone ("Flow."), in
@@ -290,6 +293,7 @@ impl App {
             mic_wait: None,
             sounded: false,
             silences: 0,
+            plays: false,
             listen_after: None,
             talk: Talk::Up,
             called_at: None,
@@ -517,10 +521,18 @@ impl App {
     pub(super) fn on_voice(&mut self, from: u64, told: Told) {
         let Some(v) = self.voice.as_mut().filter(|v| v.number == from) else { return };
         match told {
-            Told::Ready => {
+            Told::Ready { plays } => {
                 v.ready = true;
+                v.plays = plays;
                 v.missing = None;
                 v.fetching = None;
+            }
+            // Flow's speech played through flow-listen, ended; stopped by
+            // Flow itself, nothing more to do.
+            Told::Played { id, stopped, error } => {
+                if !stopped {
+                    self.voice_said(id, error.map_or(Ok(()), Err));
+                }
             }
             Told::Missing { bytes } => {
                 v.missing = Some(bytes);
@@ -732,7 +744,8 @@ impl App {
         if v.speaking.as_ref().is_none_or(|(at, ..)| *at != n) {
             return;
         }
-        let Some((_, piece, _)) = v.speaking.take() else { return };
+        let Some((_, piece, speaker)) = v.speaking.take() else { return };
+        speaker.ended();
         // Nobody's quiet while Flow speaks: the idle stop counts from here.
         v.quiet_since = Instant::now();
         if !piece.question {
@@ -786,7 +799,16 @@ impl App {
         let n = next_number();
         let voice = listen::reading_voice(&self.config.voice, &piece.text);
         let waker = self.waker.clone();
-        match listen::speak(&program, voice.as_deref(), &piece.text, move |result| waker.send(UserEvent::VoiceSaid(n, result))) {
+        // Through flow-listen where it plays (the Mac's voice processing),
+        // which takes Flow's voice out of what it hears; else by flow-say.
+        let spoken = match v.plays {
+            true => {
+                let wav = std::env::temp_dir().join(format!("flow-say-{}-{n}.wav", std::process::id()));
+                listen::speak_through(&program, voice.as_deref(), &piece.text, wav, n, v.listener.lines(), move |why| waker.send(UserEvent::VoiceSaid(n, Err(why))))
+            }
+            false => listen::speak(&program, voice.as_deref(), &piece.text, move |result| waker.send(UserEvent::VoiceSaid(n, result))),
+        };
+        match spoken {
             Ok(speaker) => {
                 v.speaking = Some((n, piece, speaker));
                 v.began = Instant::now();

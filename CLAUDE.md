@@ -3685,14 +3685,17 @@ a turn), the voice changed when asked (`change_voice`, voice mode's
 alone, `Toolset::voice`, `voice::change_voice` into `voice.english` or
 each language's voice, `SPOKEN`, a reply read in its language's,
 `reply_language`, `reading_voice`, any voice for any language as it
-reads its own, `reads`, `row_voices`; Settings' `VoiceOf` rows), answers by
+reads its own, `reads`, `row_voices`; mixes as flow-say writes them,
+`mix`, `voice::mixed`, `known_voice`, `mix_label`; Settings' `VoiceOf` rows), answers by
 phrase (`answer`, `YES_WORDS`), a card's question answered as it's read
 (not high risk; `Ask::spoken_over`), echoes told by a run of what was
 just read (`just_read`, `without_echo`), two strikes an output
 (`ECHO_STRIKES`, cleared as voice mode comes on), a reading begun only
 once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'
 switch, `voice_now`), a working microphone's silence listened through
-(`SILENCES`), `voice.listen` (always, by name: `voice::called`,
+(`SILENCES`), echo cancelled where flow-listen plays (`Told::Ready`'s
+`plays`: the Mac's voice processing; `speak_through`, `Lines`,
+`Told::Played`, `STOP`), `voice.listen` (always, by name: `voice::called`,
 `voice_called`, `over_pending`; or while Hold to Talk's key is held:
 `Command::HoldToTalk`, `Talk`, `Now::key_mode`), the microphone open from Talk until it's turned off
 (`voice::wants`; what's heard dropped while Flow reads where speaking

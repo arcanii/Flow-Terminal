@@ -89,7 +89,13 @@ the assistant's done, if it's still working). A word that only stops it,
 "stop", "wait", "OK", "thank you", "ストップ", "待って", goes nowhere: the
 reading just stays stopped.
 
-This needs **headphones**. To hear you over its own voice, Flow keeps the
+On the Mac, with flow-listen 0.1.1 or later and the system's default
+microphone, this works on the speakers too: flow-listen plays Flow's
+voice itself through the Mac's voice processing, as FaceTime does, which
+takes it out of what the microphone hears and turns steady background
+noise down.
+
+Elsewhere, it needs **headphones**. To hear you over its own voice, Flow keeps the
 microphone open while it reads, and through the speakers it hears itself.
 When that happens, Flow knows its own words, reads on from where it
 stopped, and after the second time stops listening while it reads on
@@ -128,6 +134,13 @@ read in the French voice. Settings' **English voice**, **Japanese
 voice** and the others show the voice in use for each and change it by
 hand, every voice in each, its language's own first; English's first
 choice is flow-say's own, the voice flow-say keeps for you.
+
+Voices can be **mixed** too: "mix Heart and Siwis", "60% George and 40%
+Bella". The assistant mixes two to four of them, each with its share, and
+the voice you hear is between them, reading the way the first in the mix
+reads. Settings shows a mix as the last choice of its row
+("Mix: af_heart 60% + ff_siwis 40%"); choosing another voice there
+replaces it.
 
 ## Approving by voice
 

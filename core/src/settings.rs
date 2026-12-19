@@ -2966,7 +2966,11 @@ fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
         let index = match (own && chosen.is_empty(), voices.iter().position(|v| *v == chosen)) {
             (true, _) => 0,
             (false, Some(i)) => i + usize::from(own),
-            (false, None) => 0,
+            // A mix, or a voice set by hand: shown last, chosen.
+            (false, None) => {
+                options.push(if chosen.contains('+') { tf("settings.voice_mix", &[("voices", &crate::voice::mix_label(chosen))]) } else { chosen.to_string() });
+                options.len() - 1
+            }
         };
         let name = format!("voice_{}", language.key);
         row(SettingId::VoiceOf(i as u8), &name, words(&name, "hint"), Control::Choice { options: options.into(), index })
@@ -3777,6 +3781,29 @@ mod tests {
         let hue = p.hsv[0];
         p.set([0x80, 0x80, 0x80]);
         assert_eq!((p.hsv[0], p.color()), (hue, [0x80, 0x80, 0x80]));
+    }
+
+    #[test]
+    fn a_voice_rows_choices_are_every_voice_and_a_mix_in_force_last() {
+        crate::i18n::set_language("en", &[]);
+        let mut cfg = Config::default();
+        let choice = |cfg: &Config, key: &str| {
+            voice_rows(cfg, &[])
+                .into_iter()
+                .find_map(|entry| match entry {
+                    Entry::Setting(Row { id: SettingId::VoiceOf(i), control: Control::Choice { options, index }, .. }) if crate::voice::SPOKEN[i as usize].key == key => Some((options.to_vec(), index)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let (options, index) = choice(&cfg, "english");
+        assert_eq!((options[0].as_str(), index), ("flow-say's own", 0));
+        assert!(options.iter().any(|o| o == "ff_siwis (French)"));
+        cfg.voice.english = "af_heart:60+ff_siwis:40".into();
+        let (options, index) = choice(&cfg, "english");
+        assert_eq!((options.last().unwrap().as_str(), index), ("Mix: af_heart 60% + ff_siwis 40%", options.len() - 1));
+        let (options, index) = choice(&cfg, "french");
+        assert_eq!((options[index].as_str(), options.len()), ("ff_siwis", crate::voice::SPOKEN.iter().map(|s| s.voices.len()).sum::<usize>()));
     }
 
     #[test]

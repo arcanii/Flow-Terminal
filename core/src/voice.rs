@@ -86,6 +86,13 @@ pub const SPOKEN: [Spoken; 8] = [
     Spoken { code: "hi", name: "Hindi", key: "hindi", voices: &["hf_alpha", "hf_beta", "hm_omega", "hm_psi"] },
 ];
 
+/// A mix as Settings' row shows it: "af_heart 60% + ff_siwis 40%".
+pub fn mix_label(voice: &str) -> String {
+    let parts = mix_parts(voice);
+    let sum: f32 = parts.iter().map(|(_, share)| share).sum();
+    parts.iter().map(|(name, share)| format!("{name} {}%", (share / sum * 100.0).round())).collect::<Vec<_>>().join(" + ")
+}
+
 /// Every voice, `language`'s own first, for its Settings row.
 pub fn row_voices(language: &Spoken) -> Vec<&'static str> {
     let mut voices: Vec<&'static str> = language.voices.to_vec();
@@ -96,6 +103,54 @@ pub fn row_voices(language: &Spoken) -> Vec<&'static str> {
 /// The language one of flow-say's voices speaks.
 pub fn spoken_by(voice: &str) -> Option<&'static Spoken> {
     SPOKEN.iter().find(|s| s.voices.contains(&voice))
+}
+
+/// The most voices a mix takes.
+pub const MOST_MIXED: usize = 4;
+
+/// A voice as `[voice]` holds it, in its parts: one of flow-say's alone,
+/// or a mix of them as flow-say reads one ("af_heart:60+ff_siwis:40", each
+/// with its share, equal where it's left out), which sounds between them
+/// and reads the way its first voice reads. Shares as given, not summed
+/// to one.
+pub fn mix_parts(voice: &str) -> Vec<(&str, f32)> {
+    voice
+        .split('+')
+        .map(|part| match part.split_once(':') {
+            Some((name, share)) => (name.trim(), share.trim().parse().unwrap_or(0.0)),
+            None => (part.trim(), 1.0),
+        })
+        .collect()
+}
+
+/// Whether `voice` is flow-say's to read: one of its voices, or a mix of
+/// two to `MOST_MIXED` of them, each once with a share above nothing.
+pub fn known_voice(voice: &str) -> bool {
+    let parts = mix_parts(voice);
+    let names: Vec<&str> = parts.iter().map(|(name, _)| *name).collect();
+    (1..=MOST_MIXED).contains(&parts.len())
+        && parts.iter().all(|(name, share)| spoken_by(name).is_some() && share.is_finite() && *share > 0.0)
+        && names.iter().enumerate().all(|(i, name)| !names[..i].contains(name))
+}
+
+/// A mix of `parts` (a voice and its share each, any scale), as `[voice]`
+/// keeps it: each share a whole percent of their sum, at least one.
+pub fn mixed(parts: &[(String, f32)]) -> Result<String, String> {
+    if !(2..=MOST_MIXED).contains(&parts.len()) {
+        return Err(format!("a mix is of 2 to {MOST_MIXED} voices"));
+    }
+    let sum: f32 = parts.iter().map(|(_, share)| share).sum();
+    let mix = parts
+        .iter()
+        .map(|(voice, share)| format!("{}:{}", voice.trim().to_ascii_lowercase(), ((share / sum * 100.0).round() as u32).max(1)))
+        .collect::<Vec<_>>()
+        .join("+");
+    known_voice(&mix).then_some(mix).ok_or_else(|| "a mix is of flow-say's voices, each once, each with a share above nothing".to_string())
+}
+
+/// The language a voice or a mix reads as: its first voice's.
+pub fn language_of(voice: &str) -> Option<&'static Spoken> {
+    mix_parts(voice).first().and_then(|(name, _)| spoken_by(name))
 }
 
 /// The language with `code`.
@@ -159,6 +214,12 @@ pub const OWN_VOICE: &str = "default";
 /// accent and whether it's a woman's or a man's, from its name's first two
 /// letters, then its name ("af_bella": "Bella, American English, a woman").
 pub fn voice_described(voice: &str) -> String {
+    let parts = mix_parts(voice);
+    if parts.len() > 1 {
+        let sum: f32 = parts.iter().map(|(_, share)| share).sum();
+        let each: Vec<String> = parts.iter().map(|(name, share)| format!("{} {}%", voice_described(name), (share / sum * 100.0).round())).collect();
+        return format!("a mix of {}", each.join(" and "));
+    }
     let mut letters = voice.chars();
     let accent = match letters.next() {
         Some('a') => "American English",
@@ -195,9 +256,9 @@ pub fn change_voice(voice: &str, reads: Option<&str>, config: &mut crate::config
     let own_language = if voice == OWN_VOICE {
         &SPOKEN[0]
     } else {
-        match spoken_by(&voice) {
+        match language_of(&voice).filter(|_| known_voice(&voice)) {
             Some(language) => language,
-            None => return Err(format!("{voice} isn't one of flow-say's voices; choose one of those change_voice lists.")),
+            None => return Err(format!("{voice} isn't one of flow-say's voices, nor a mix of them; choose those change_voice lists.")),
         }
     };
     let language = match reads.map(str::trim).filter(|r| !r.is_empty()) {
@@ -309,8 +370,10 @@ const WHISPER: [&str; 100] = [
 /// What flow-listen tells Flow, a line each.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Told {
-    /// The model is loaded: listening may start.
-    Ready,
+    /// The model is loaded: listening may start. `plays`: Flow's speech is
+    /// played by flow-listen (the Mac's voice processing), which takes it
+    /// out of what it hears.
+    Ready { plays: bool },
     /// The model isn't there yet: this many bytes to fetch, on the user's yes.
     Missing { bytes: u64 },
     Fetching { done: u64, of: u64 },
@@ -326,6 +389,9 @@ pub enum Told {
     /// Something went wrong, of a kind Flow says in the user's words, and
     /// a detail for the log.
     Error { kind: String, detail: String },
+    /// A play of Flow's speech ended, by its id: all of it played, stopped,
+    /// or not played, and why.
+    Played { id: u64, stopped: bool, error: Option<String> },
     /// Its standard output closed: it ended.
     Ended,
 }
@@ -342,7 +408,12 @@ pub fn read(line: &str) -> Option<Told> {
     let number = |key: &str| body.get(key).and_then(Value::as_u64);
     let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     Some(match kind.as_str() {
-        "ready" => Told::Ready,
+        "ready" => Told::Ready { plays: body.get("plays").and_then(Value::as_bool) == Some(true) },
+        "played" => Told::Played {
+            id: number("id")?,
+            stopped: body.get("stopped").and_then(Value::as_bool) == Some(true),
+            error: body.get("error").and_then(Value::as_str).map(str::to_string),
+        },
         "missing" => Told::Missing { bytes: number("bytes")? },
         "fetching" => Told::Fetching { done: number("done")?, of: number("of")? },
         "open" => Told::Open,
@@ -999,7 +1070,25 @@ pub fn installed(app: &str, root: &Path) -> Option<PathBuf> {
 /// lines, its standard output read on a thread of its own.
 pub struct Listener {
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
+    stdin: Lines,
+}
+
+/// flow-listen's standard input, shared with what plays Flow's speech
+/// through it (`speak_through`), a line at a time.
+#[derive(Clone, Default)]
+pub struct Lines(Arc<std::sync::Mutex<Option<ChildStdin>>>);
+
+impl Lines {
+    /// Writes `line`; false where it's gone.
+    pub fn say(&self, line: &str) -> bool {
+        let Ok(mut stdin) = self.0.lock() else { return false };
+        let Some(stdin) = stdin.as_mut() else { return false };
+        let written = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+        if let Err(why) = &written {
+            log::warn!("couldn't tell flow-listen {line}: {why}");
+        }
+        written.is_ok()
+    }
 }
 
 impl Listener {
@@ -1032,17 +1121,17 @@ impl Listener {
                 }
             })?;
         }
-        Ok(Self { child: Some(child), stdin })
+        Ok(Self { child: Some(child), stdin: Lines(Arc::new(std::sync::Mutex::new(stdin))) })
     }
 
     /// Writes `line` to it; false where it's gone.
     pub fn say(&mut self, line: &str) -> bool {
-        let Some(stdin) = self.stdin.as_mut() else { return false };
-        let written = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
-        if let Err(why) = &written {
-            log::warn!("couldn't tell flow-listen {line}: {why}");
-        }
-        written.is_ok()
+        self.stdin.say(line)
+    }
+
+    /// Its standard input, for what plays through it.
+    pub fn lines(&self) -> Lines {
+        self.stdin.clone()
     }
 }
 
@@ -1050,7 +1139,9 @@ impl Drop for Listener {
     /// Its standard input closed, which ends it; killed if it hasn't ended
     /// a second later.
     fn drop(&mut self) {
-        self.stdin = None;
+        if let Ok(mut stdin) = self.stdin.0.lock() {
+            *stdin = None;
+        }
         if let Some(mut child) = self.child.take() {
             std::thread::spawn(move || {
                 for _ in 0..20 {
@@ -1091,18 +1182,100 @@ fn lines(input: impl Read) -> impl Iterator<Item = String> {
 /// dropped.
 pub struct Speaker {
     stop: Arc<AtomicBool>,
+    /// Played through flow-listen: its line, the WAV flow-say wrote, and
+    /// whether its play was asked for and has ended.
+    through: Option<(Lines, PathBuf, Arc<AtomicBool>)>,
+    ended: bool,
 }
 
 impl Speaker {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+
+    /// Its play said ended by flow-listen: nothing to stop as it goes.
+    pub fn ended(mut self) {
+        self.ended = true;
+    }
 }
 
 impl Drop for Speaker {
+    /// flow-say stopped; through flow-listen, its play stopped too where
+    /// it's playing, and the WAV taken away.
     fn drop(&mut self) {
         self.stop();
+        if let Some((lines, wav, asked)) = self.through.take() {
+            if asked.load(Ordering::Relaxed) && !self.ended {
+                lines.say(STOP);
+            }
+            std::fs::remove_file(&wav).ok();
+        }
     }
+}
+
+/// The line stopping Flow's speech playing through flow-listen.
+pub const STOP: &str = r#"{"stop":true}"#;
+
+/// Reads `text` aloud through flow-listen (`Told::Ready`'s `plays`):
+/// `program` (`flow-say -f -`, in `voice` where given) writes it to `wav`,
+/// then `lines` asks flow-listen to play it as `id`, whose `played` ends
+/// it; `failed` is told where flow-say couldn't, unless it was stopped.
+pub fn speak_through(program: &Path, voice: Option<&str>, text: &str, wav: PathBuf, id: u64, lines: Lines, failed: impl FnOnce(String) + Send + 'static) -> std::io::Result<Speaker> {
+    let mut command = Command::new(program);
+    if let Some(voice) = voice {
+        command.args(["-v", voice]);
+    }
+    command.arg("-o").arg(&wav).args(["-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let asked = Arc::new(AtomicBool::new(false));
+    let (stopped, asking, line, path) = (Arc::clone(&stop), Arc::clone(&asked), lines.clone(), wav.clone());
+    let text = text.to_string();
+    let mut stdin = child.stdin.take();
+    let err = child.stderr.take();
+    std::thread::Builder::new().name("flow-say".into()).spawn(move || {
+        if let Some(mut stdin) = stdin.take() {
+            stdin.write_all(text.as_bytes()).ok();
+        }
+        let said = std::thread::spawn(move || {
+            let mut said = String::new();
+            if let Some(mut err) = err {
+                err.by_ref().take(4096).read_to_string(&mut said).ok();
+            }
+            said
+        });
+        loop {
+            if stopped.load(Ordering::Relaxed) {
+                child.kill().ok();
+                child.wait().ok();
+                return;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    // Stopped as it ended, nothing's asked.
+                    if !stopped.load(Ordering::Relaxed) {
+                        asking.store(true, Ordering::Relaxed);
+                        let play = serde_json::json!({ "play": { "wav": path.display().to_string(), "id": id } }).to_string();
+                        if !line.say(&play) {
+                            failed("flow-listen is gone".to_string());
+                        }
+                    }
+                    return;
+                }
+                Ok(Some(status)) => {
+                    let said = said.join().unwrap_or_default();
+                    failed(format!("{status}: {}", said.trim()));
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                Err(why) => {
+                    failed(why.to_string());
+                    return;
+                }
+            }
+        }
+    })?;
+    Ok(Speaker { stop, through: Some((lines, wav, asked)), ended: false })
 }
 
 /// Reads `text` aloud with `program` (`flow-say -f -`, in `voice` where
@@ -1152,7 +1325,7 @@ pub fn speak(program: &Path, voice: Option<&str>, text: &str, done: impl FnOnce(
             }
         }
     })?;
-    Ok(Speaker { stop })
+    Ok(Speaker { stop, through: None, ended: false })
 }
 
 #[cfg(test)]
@@ -1161,7 +1334,11 @@ mod tests {
 
     #[test]
     fn flow_listens_lines_are_read_and_others_passed_over() {
-        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "device": "MacBook Pro Microphone", "gpu": "Metal"}}"#), Some(Told::Ready));
+        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "device": "MacBook Pro Microphone", "gpu": "Metal"}}"#), Some(Told::Ready { plays: false }));
+        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "gpu": "Metal", "plays": true}}"#), Some(Told::Ready { plays: true }));
+        assert_eq!(read(r#"{"played": {"id": 7, "stopped": false}}"#), Some(Told::Played { id: 7, stopped: false, error: None }));
+        assert_eq!(read(r#"{"played": {"id": 8, "stopped": true}}"#), Some(Told::Played { id: 8, stopped: true, error: None }));
+        assert_eq!(read(r#"{"played": {"id": 9, "error": "no such file"}}"#), Some(Told::Played { id: 9, stopped: false, error: Some("no such file".into()) }));
         assert_eq!(read(r#"{"missing": {"bytes": 574926293}}"#), Some(Told::Missing { bytes: 574_926_293 }));
         assert_eq!(read(r#"{"fetching": {"done": 10, "of": 20}}"#), Some(Told::Fetching { done: 10, of: 20 }));
         assert_eq!(read(r#"{"open": true}"#), Some(Told::Open));
@@ -1337,6 +1514,35 @@ mod tests {
         assert_eq!(wants(Now { key_held: false, dictating: true, ..held }), Some(Purpose::Dictate));
     }
 
+    /// flow-say standing in: a script that writes what it's given to the
+    /// file after `-o`.
+    #[cfg(unix)]
+    fn stand_in_say(dir: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let program = dir.join("flow-say");
+        std::fs::write(&program, "#!/bin/sh\nwhile [ \"$1\" != \"-o\" ]; do shift; done\ncat > \"$2\"\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn speech_through_flow_listen_is_written_then_asked_to_play_and_stopped_if_dropped() {
+        let dir = std::env::temp_dir().join(format!("flow-speak-through-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = stand_in_say(&dir);
+        // flow-listen gone: its play can't be asked, and that's told.
+        let wav = dir.join("said.wav");
+        let (send, failed) = std::sync::mpsc::channel();
+        let speaker = speak_through(&program, Some("ff_siwis"), "Bonjour", wav.clone(), 1, Lines::default(), move |why| send.send(why).unwrap()).unwrap();
+        assert_eq!(failed.recv_timeout(Duration::from_secs(5)).unwrap(), "flow-listen is gone");
+        assert_eq!(std::fs::read_to_string(&wav).unwrap(), "Bonjour");
+        // Ended or dropped, its WAV goes.
+        speaker.ended();
+        assert!(!wav.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_turn_calls_flow_by_its_name_at_its_start_alone() {
         for (heard, rest) in [
@@ -1428,6 +1634,36 @@ mod tests {
         }
         assert_eq!(voice_described("af_heart"), "Heart, American English, a woman");
         assert_eq!(voice_described("ff_siwis"), "Siwis, French, a woman");
+    }
+
+    #[test]
+    fn voices_are_mixed_as_flow_say_reads_a_mix() {
+        let mix = mixed(&[("af_heart".into(), 3.0), ("FF_SIWIS".into(), 2.0)]).unwrap();
+        assert_eq!(mix, "af_heart:60+ff_siwis:40");
+        assert!(known_voice(&mix) && known_voice("af_heart") && known_voice("ff_siwis+bm_george"));
+        assert_eq!(language_of("ff_siwis:70+af_heart:30").unwrap().code, "fr", "a mix reads as its first voice");
+        assert_eq!(mix_label(&mix), "af_heart 60% + ff_siwis 40%");
+        assert_eq!(voice_described(&mix), "a mix of Heart, American English, a woman 60% and Siwis, French, a woman 40%");
+        assert_eq!(mixed(&[("af_heart".into(), 1.0), ("af_bella".into(), 1000.0)]).unwrap(), "af_heart:1+af_bella:100", "every voice keeps a share");
+        for wrong in [
+            vec![("af_heart".to_string(), 1.0)],
+            vec![("af_heart".to_string(), 1.0), ("nobody".to_string(), 1.0)],
+            vec![("af_heart".to_string(), 1.0), ("af_heart".to_string(), 1.0)],
+            vec![("af_heart".to_string(), 1.0), ("af_bella".to_string(), 1.0), ("bf_emma".to_string(), 1.0), ("bm_george".to_string(), 1.0), ("am_adam".to_string(), 1.0)],
+        ] {
+            assert!(mixed(&wrong).is_err(), "{wrong:?}");
+        }
+        for wrong in ["af_heart:0+ff_siwis", "nobody+af_heart", "af_heart:-1+ff_siwis", "", "af_heart+af_heart"] {
+            assert!(!known_voice(wrong), "{wrong}");
+        }
+        // Set as any voice is: for the language it's given, else its first's.
+        let mut config = crate::config::VoiceConfig::default();
+        let said = change_voice("af_heart:60+ff_siwis:40", None, &mut config).unwrap();
+        assert_eq!(config.english, "af_heart:60+ff_siwis:40");
+        assert!(said.contains("a mix of Heart"), "{said}");
+        change_voice("ff_siwis:50+af_heart:50", Some("en"), &mut config).unwrap();
+        assert_eq!(config.english, "ff_siwis:50+af_heart:50");
+        assert_eq!(reading_voice(&config, "The folder holds three projects.").as_deref(), Some("ff_siwis:50+af_heart:50"));
     }
 
     #[test]

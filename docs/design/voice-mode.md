@@ -261,12 +261,26 @@ the next turn.
   (`Voice::deaf`): it may be Flow's own voice, and the user wasn't
   heard over it.
 - **Esc** still stops it.
-- **Why not echo cancellation:** flow-say plays through an output of its
-  own, which flow-listen never hears from, so there's nothing to cancel
-  it against. flow-listen playing Flow's speech itself and cancelling it
-  from the microphone (speexdsp's or WebRTC's AEC, or the Mac's voice
-  processing) is flow-listen's to build (below); then speakers echo no
-  more, and the echo check above never fires.
+- **Echo cancellation** (asked for by the user on 2026-12-19, as Flow
+  heard itself on the speakers): flow-listen plays Flow's speech itself
+  where it can, through the Mac's voice processing (Flow-Listen's
+  `processing.rs`, `kAudioUnitSubType_VoiceProcessingIO`, FaceTime's),
+  one audio unit that plays it and hears the microphone, taking the
+  speech out of what's heard, turning steady noise down and evening out
+  the voice's level. Its `ready` says `plays` (`Told::Ready`,
+  `Voice::plays`); then `voice::speak_through` has flow-say write each
+  piece to a WAV in the temporary folder (`-o`), asks flow-listen to
+  `play` it by the piece's number (`Lines`, flow-listen's standard input
+  shared with the speaking thread), and its `played` ends the piece
+  (`Told::Played`); a piece stopped (Esc, speaking over it) sends `stop`
+  (`voice::STOP`, `Speaker`'s drop, but where `Speaker::ended`). Tried on
+  the Mac's speakers: a sentence played the old way was heard back
+  almost word for word, played through the voice processing nothing
+  (Flow-Listen's `examples/echo_probe.rs`). The unit takes one rate both
+  ways, so Flow's speech plays at Whisper's 16 kHz, Kokoro's 24 kHz
+  resampled. Where flow-listen can't play (an older one, a microphone
+  chosen other than the default, Windows and Linux), flow-say plays it
+  as before, and the echo check above stays for that.
 
 ## Changing the voice
 
@@ -309,6 +323,16 @@ to the assistant changes the voice it's read in.
   by an English voice at a share of 0.001 (`af_heart:0.001+ff_siwis`;
   flow-say's blend speaks its first voice's language) reads proper
   English in Siwis's sound, Whisper hearing it back word for word.
+- **Mixes** (asked for by the user on 2026-12-19): flow-say reads a
+  blend as `-v af_heart:60+ff_siwis:40` (each voice with its share, the
+  blend reading as its first voice does), so a voice in `[voice]` may be
+  one: `change_voice` takes `mix`, two to `voice::MOST_MIXED` (4) voices
+  each with its share as a percentage (equal where left out), made by
+  `voice::mixed` (whole percents of their sum, each at least one, each
+  voice once, all flow-say's: `known_voice`), set for `reads` or its first
+  voice's language (`language_of`). Settings shows a mix in force as the
+  last choice of its row ("Mix: af_heart 60% + ff_siwis 40%",
+  `voice::mix_label`, `settings.voice_mix`), another choice replacing it.
 - **What it does** (`voice::change_voice`): the voice becomes the
   voice of `reads`, or of its own language (English's empty for
   `default`, which is English's alone); saved at once, and the next piece
@@ -540,7 +564,6 @@ memory alone.
 ## Left for later
 
 - Windows' and Linux's screen lock, as above.
-- From flow-listen's backlog: echo cancellation, so a reply read on the
-  speakers can be spoken over too (flow-listen playing Flow's speech and
-  cancelling it from the microphone); words shown while speaking; replies
-  read as they come.
+- From flow-listen's backlog: echo cancellation on Windows and Linux
+  (speexdsp's or WebRTC's), and with a microphone chosen other than the
+  default; words shown while speaking; replies read as they come.

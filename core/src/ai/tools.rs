@@ -491,15 +491,30 @@ a reply is read in the voice set for the language it's written in. Any voice can
 reads that language the way it reads its own, with its accent (ff_siwis with reads en reads English as a French speaker might, its \
 numbers in French), which users may want; left out, a voice is set for its own language, heard only in replies written in it. So when the user asks for a voice from another language and you're replying \
 in English, set it with reads en; only when they want your replies in that language, leave reads out and reply in it. For \
-English, choose one that fits what they asked, else one unlike the voice now. Then say a short line, read in it. Voices, by \
-their own language: {}. {OWN_VOICE} is flow-say's own English voice, the one the user chose for themselves in flow-say.", listed.join(". ")),
+English, choose one that fits what they asked, else one unlike the voice now. Voices can be mixed too: give mix, two to four \
+of them each with its share, in place of voice, and the voice heard is between them, reading the way the first in the mix \
+reads (Siwis first, English with her accent). Then say a short line, read in it. Voices, by their own language: {}. {OWN_VOICE} is flow-say's own English voice, the one the user chose for themselves in flow-say.", listed.join(". ")),
         "input_schema": {
             "type": "object",
             "properties": {
-                "voice": {"type": "string", "enum": voices, "description": "The voice to read in."},
+                "voice": {"type": "string", "enum": voices.clone(), "description": "The voice to read in; or give mix."},
+                "mix": {
+                    "type": "array",
+                    "minItems": 2,
+                    "maxItems": crate::voice::MOST_MIXED,
+                    "description": "Voices mixed into one, in place of voice.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "voice": {"type": "string", "enum": voices[..voices.len() - 1].to_vec()},
+                            "share": {"type": "number", "description": "Its part of the mix, as a percentage; equal where left out."}
+                        },
+                        "required": ["voice"]
+                    }
+                },
                 "reads": {"type": "string", "enum": SPOKEN.iter().map(|s| s.code).collect::<Vec<_>>(), "description": "The language it's to read: en, ja, zh, fr, es, it, pt or hi. Its own, left out."}
             },
-            "required": ["voice"]
+            "required": []
         }
     })
 }
@@ -651,8 +666,19 @@ pub fn parse_call(name: &str, input: &Value) -> Result<ToolCall, String> {
             _ => Err("`steps` must be a list".into()),
         },
         "change_voice" => {
-            let voice = string("voice")?.trim().to_ascii_lowercase();
-            let known = voice == crate::voice::OWN_VOICE || crate::voice::spoken_by(&voice).is_some();
+            // A mix: two to four voices, each with its share (equal where
+            // left out), made as flow-say reads one.
+            let voice = match obj.get("mix").and_then(Value::as_array) {
+                Some(mix) => {
+                    let parts: Vec<(String, f32)> = mix
+                        .iter()
+                        .map(|part| (part.get("voice").and_then(Value::as_str).unwrap_or_default().to_string(), part.get("share").and_then(Value::as_f64).unwrap_or(1.0) as f32))
+                        .collect();
+                    crate::voice::mixed(&parts).map_err(|why| format!("`mix`: {why}"))?
+                }
+                None => string("voice")?.trim().to_ascii_lowercase(),
+            };
+            let known = voice == crate::voice::OWN_VOICE || crate::voice::known_voice(&voice);
             if !known {
                 return Err(format!("`voice` must be one of flow-say's voices that change_voice lists, or {}", crate::voice::OWN_VOICE));
             }
@@ -6849,6 +6875,15 @@ mod tests {
         assert!(matches!(parse_call("change_voice", &json!({"voice": "zf_xiaobei"})), Ok(ToolCall::ChangeVoice { reads: None, .. })));
         assert!(matches!(parse_call("change_voice", &json!({"voice": "ff_siwis", "reads": "EN"})), Ok(ToolCall::ChangeVoice { reads: Some(ref r), .. }) if r == "en"));
         assert!(parse_call("change_voice", &json!({"voice": "ff_siwis", "reads": "klingon"})).is_err());
+        // A mix, made as flow-say reads one.
+        let call = parse_call("change_voice", &json!({"mix": [{"voice": "af_heart", "share": 60}, {"voice": "ff_siwis", "share": 40}], "reads": "en"})).unwrap();
+        assert!(matches!(call, ToolCall::ChangeVoice { ref voice, reads: Some(ref r) } if voice == "af_heart:60+ff_siwis:40" && r == "en"), "{call:?}");
+        assert!(matches!(parse_call("change_voice", &json!({"mix": [{"voice": "af_heart"}, {"voice": "bm_george"}]})), Ok(ToolCall::ChangeVoice { ref voice, .. }) if voice == "af_heart:50+bm_george:50"));
+        assert!(parse_call("change_voice", &json!({"mix": [{"voice": "af_heart"}]})).is_err(), "one voice is no mix");
+        assert!(parse_call("change_voice", &json!({"mix": [{"voice": "af_heart"}, {"voice": "nobody"}]})).is_err());
+        assert!(parse_call("change_voice", &json!({})).is_err());
+        assert_eq!(offered["input_schema"]["properties"]["mix"]["items"]["properties"]["voice"]["enum"].as_array().unwrap().len(), listed.len() - 1, "no default in a mix");
+        assert_eq!(offered["input_schema"]["properties"]["mix"]["items"]["required"], json!(["voice"]));
         for wrong in [json!({"voice": "Samantha"}), json!({"voice": "xf_nobody"}), json!({})] {
             assert!(parse_call("change_voice", &wrong).is_err(), "{wrong}");
         }

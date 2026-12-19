@@ -165,8 +165,9 @@ Notable settings:
     empty, the system's), `voice.read_aloud` (default true), `voice.listen` (`always`, `name`,
     `key`; default `always`),
     `voice.interrupt` (speaking while a reply's read stops it; default
-    true), `voice.english` (the voice English replies are read in, one of
-    flow-say's English voices; default empty, flow-say's own),
+    true), `voice.english` (the voice English replies are read in, any of
+    flow-say's voices or a mix of them as flow-say writes one,
+    `af_heart:60+ff_siwis:40`; default empty, flow-say's own),
     `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`,
     `voice.portuguese`, `voice.hindi` (each language's voice; defaults
     `zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`,
