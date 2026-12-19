@@ -46,6 +46,20 @@ extern "C" {
     /// The windows on screen, front to back, as a CFArray of CFDictionaries
     /// the caller owns, toll-free an NSArray of NSDictionaries.
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+    /// The login session's state, as a CFDictionary the caller owns,
+    /// toll-free an NSDictionary; null outside a window server's session.
+    fn CGSessionCopyCurrentDictionary() -> *mut NSDictionary<NSString, AnyObject>;
+}
+
+/// Whether the screen is locked, as the login session's dictionary says
+/// (`CGSSessionScreenIsLocked`, there only while it is), for voice mode,
+/// which stops then. None outside a window server's session.
+pub fn screen_locked() -> Option<bool> {
+    // SAFETY: a "Copy" function's dictionary, which `from_raw` takes over
+    // and releases; null is none.
+    let session = unsafe { Retained::from_raw(CGSessionCopyCurrentDictionary()) }?;
+    let locked = session.objectForKey(ns_string!("CGSSessionScreenIsLocked")).and_then(|v| v.downcast::<NSNumber>().ok());
+    Some(locked.is_some_and(|v| v.boolValue()))
 }
 
 /// `kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements`.

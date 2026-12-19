@@ -148,7 +148,7 @@ impl Recent {
 
 /// Flow's commands, in the menus' words; their keys are as they're bound
 /// (`keys.rs`).
-const COMMANDS: [(Command, &str); 44] = [
+const COMMANDS: [(Command, &str); 46] = [
     (Command::NewTab, "menu.new_tab"),
     (Command::CloseTab, "menu.close_tab"),
     (Command::NextTab, "menu.next_tab"),
@@ -178,6 +178,8 @@ const COMMANDS: [(Command, &str); 44] = [
     (Command::ActualSize, "menu.actual_size"),
     (Command::ToggleEfficient, "menu.efficient"),
     (Command::ToggleOnTop, "menu.on_top"),
+    (Command::VoiceMode, "menu.voice_mode"),
+    (Command::Dictate, "menu.dictate"),
     (Command::Record, "menu.record"),
     (Command::SaveTheme, "menu.save_theme"),
     (Command::ToggleAssistant, "menu.ask"),

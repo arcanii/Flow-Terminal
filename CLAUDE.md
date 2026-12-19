@@ -149,7 +149,7 @@ cargo run --release --example make_movie -- <dir>/oil oil.webp
   The current pictures were made on Windows, except `style-rain.png` (a
   downpour, `SHOWCASE_RAIN`),
   `style-water-below.png`, `style-none.png`, `style-crt.png`, `key.png`, `new-tab.png`, `tab-card.png`, `resources.png`, `settings.png`,
-  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png`, `panel-height.png` and `tear-out.png` (macOS, scaled to 1650 × 1050
+  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png`, `panel-height.png`, `voice.png`, `voice-approve.png` and `tear-out.png` (macOS, scaled to 1650 × 1050
   from a 2× screen, but `new-tab.png`, `tab-card.png` and `resources.png`,
   kept at 2200 × 1400, and `tear-out.png`, two windows at half size side
   by side, 2344 × 860 as the snapshot makes it). `theme-home.webp` is the
@@ -3647,6 +3647,68 @@ beside it (`Beside`, logging to `flow-window.log`). The first's
 the hotkey does (dropped down where it was or the hotkey would drop it),
 and `Platform::came_forward` sets the answer. The Mac's Dock unhides
 Flow and Launch Services hands it a second start; Linux has neither yet.
+
+**Voice mode** (`docs/design/voice-mode.md`). The assistant's panel
+hears the user through flow-listen (arcanii/Flow-Listen, Whisper by
+whisper.cpp) and reads its replies through flow-say, both flowapp's
+apps, run only as `voice::installed` finds them (`apps/bin/`'s copy,
+listed in `installed.json`). `core/src/voice.rs` is what decides
+without a window: flow-listen's `--serve` lines both ways (`Told`,
+`listen`, `HOLD`, `FETCH`), what of a reply is read (`speakable`: no
+fenced blocks, code spans, tables, addresses or paths), Japanese told
+from the rest (`mostly_japanese`, read with `voice.japanese`), a card's
+spoken answer (`answer`, the whole turn, English and Japanese) and the
+double yes high risk needs (`Asking`, `Next`), and when the microphone
+may be open (`wants` over a `Now`: never while the assistant works,
+Flow speaks, or something voice mustn't answer is in front). It runs
+the programs too: `Listener` (flow-listen kept as Flow's child, its
+lines on a `flow-voice` thread as `UserEvent::Voice`, numbered so a
+stopped one can't speak for the next) and `speak` (`flow-say -f -`, a
+piece at a time, `UserEvent::VoiceSaid`). `core/src/app/voice.rs` is
+the window's side (`App::voice`, a `Voice`, in the window it hears for,
+`voice_window`): `toggle_voice` (Talk, `Hit::Talk`, `/talk`,
+`Command::VoiceMode`, no key at first), the model's question
+(`missing`, Fetch and Not now in the strip), words heard into the input
+and sent through `submit_ai` after `voice.send_after` unless a key or a
+click keeps them (`voice_key_in_input`, `kept`), replies read as
+`AiEvent::ToolCalls` and `TurnDone` come (`voice_read_reply`), a card's
+question in Flow's words (`card_question`, `voice.ask.*`, high risk's
+why from `own::decide` and `own_asks`) and its answer
+(`voice_answered`, `voice_next`, the card's detail and the journal
+noting it), a reply spoken over (`voice.interrupt`: the microphone open
+while a reply alone is read, `Now::over` from `spoken_over_may_stop`;
+`speech` stops flow-say, `voice_spoken_over` keeping a `Cut`, and what's
+heard is Flow's own voice back from the speakers, `voice::echo_of`, read
+on, `read_on`, and its output, `sound::output_name`, kept in
+`App::voice_echoed` for the run; a word that `voice::only_stopping`; or
+a turn), the voice changed when asked (`change_voice`, voice mode's
+alone, `Toolset::voice`, `voice::change_voice` into `voice.english` or
+each language's voice, `SPOKEN`, a reply read in its language's,
+`reply_language`, `reading_voice`, any voice for any language as it
+reads its own, `reads`, `row_voices`; Settings' `VoiceOf` rows), answers by
+phrase (`answer`, `YES_WORDS`), a card's question answered as it's read
+(not high risk; `Ask::spoken_over`), echoes told by a run of what was
+just read (`just_read`, `without_echo`), two strikes an output
+(`ECHO_STRIKES`, cleared as voice mode comes on), a reading begun only
+once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'
+switch, `voice_now`), a working microphone's silence listened through
+(`SILENCES`), the microphone open from Talk until it's turned off
+(`voice::wants`; what's heard dropped while Flow reads where speaking
+can't stop it, `Voice::deaf`, or something voice mustn't answer is in
+front; `voice.idle` 0, never, at first), dictation (`/dictate`, `Command::Dictate` held, its release
+through `key_released`), and the stops (`voice_stops`: hidden or
+minimized, `Platform::screen_locked`, the Mac's alone so far, nobody
+speaking for `voice.idle`, the panel closed, flow-listen's errors in
+the user's words). `tend_voice` runs from `about_to_wait`, saying when
+it's next due. The title bar's pill (`View::voice`, `ui::VoicePill`,
+`Hit::StopVoice`, a toggle for readers) and the strip over the input
+(`ui::draw_voice`, a polite live region) draw `App::voice_view`.
+`ai::VOICE_PROMPT` joins the system prompt while it's on
+(`AiSettings::voice`). Settings' Voice (`Section::Voice`, `voice_rows`,
+`[voice]`, the microphones from `flow-listen --devices` as Settings
+opens), which `flow-settings` never sees; help's `Page::Voice`, the
+manual's `voice.md`. Never in an elevated Flow, a guest or a snapshot,
+which shows it made up (`show_voice`).
 
 **Sound.** `sound.rs` makes every sound in code: a `Cue` plays as a
 `Voice` (oscillators, filtered noise, envelopes, an equal-power pan), and

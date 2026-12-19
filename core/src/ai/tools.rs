@@ -114,6 +114,9 @@ pub enum ToolCall {
     FlowSettings { what: String, key: Option<String>, value: Option<Value> },
     /// The task's steps as they stand, for the panel to show.
     SetSteps { steps: Vec<(String, StepStatus)> },
+    /// The voice replies are read in, in voice mode: one of flow-say's
+    /// (`voice::SPOKEN`), or its own.
+    ChangeVoice { voice: String, reads: Option<String> },
     /// One of the user's skills, by name.
     ReadSkill { name: String },
     /// A procedure kept as a skill.
@@ -189,6 +192,8 @@ impl ToolCall {
             },
             ToolCall::AskHelper { task, .. } => task.clone(),
             ToolCall::SetSteps { steps } => format!("{} steps", steps.len()),
+            ToolCall::ChangeVoice { voice, reads: Some(reads) } => format!("read replies in {reads} in {voice}"),
+            ToolCall::ChangeVoice { voice, reads: None } => format!("read replies in {voice}"),
             ToolCall::ReadSkill { name } => format!("read the skill {name}"),
             ToolCall::SaveSkill { name, .. } => format!("keep the skill {name}"),
             ToolCall::UndoChanges { path: Some(path) } => format!("put back {path} as it was"),
@@ -216,6 +221,8 @@ pub struct Toolset {
     /// A helper's few, and whether it may write files; none for the
     /// assistant.
     pub helper: Option<bool>,
+    /// Changing the voice replies are read in: voice mode's.
+    pub voice: bool,
 }
 
 /// The tools a helper is offered (with `write_file` where it may change
@@ -226,7 +233,7 @@ const HELPER_TOOLS: [&str; 4] = ["run_command", "read_terminal", "read_file", "s
 /// for its input, as `set` offers them. Each provider's client words them
 /// its own way.
 pub fn functions(set: Toolset) -> Vec<Value> {
-    let Toolset { memory, own, helpers, skills, helper } = set;
+    let Toolset { memory, own, helpers, skills, helper, voice } = set;
     if let Some(may_change) = helper {
         let all = functions(Toolset { memory, skills, ..Toolset::default() });
         return all
@@ -435,6 +442,9 @@ it only looks.",
             }
         }));
     }
+    if voice {
+        tools.push(change_voice_function());
+    }
     if own {
         tools.push(json!({
             "name": "work_on_its_own",
@@ -461,6 +471,37 @@ a variable set to one, or a glob).",
         }));
     }
     tools
+}
+
+/// Voice mode's `change_voice`: flow-say's voices, each as it sounds, by
+/// the language it speaks.
+fn change_voice_function() -> Value {
+    use crate::voice::{voice_described, OWN_VOICE, SPOKEN};
+    let listed: Vec<String> = SPOKEN
+        .iter()
+        .map(|language| format!("{}: {}", language.name, language.voices.iter().map(|v| format!("{v} ({})", voice_described(v))).collect::<Vec<_>>().join("; ")))
+        .collect();
+    let mut voices: Vec<&str> = SPOKEN.iter().flat_map(|language| language.voices.iter().copied()).collect();
+    voices.push(OWN_VOICE);
+    json!({
+        "name": "change_voice",
+        "description": format!("Change the voice your replies are read aloud in, when the user asks you to (\"can you change your \
+voice?\", \"sound like a man\", \"a British voice\", \"a French voice\"). Each language you may write in has a voice set for it, and \
+a reply is read in the voice set for the language it's written in. Any voice can be set for any language with reads: it then \
+reads that language the way it reads its own, with its accent (ff_siwis with reads en reads English as a French speaker might, its \
+numbers in French), which users may want; left out, a voice is set for its own language, heard only in replies written in it. So when the user asks for a voice from another language and you're replying \
+in English, set it with reads en; only when they want your replies in that language, leave reads out and reply in it. For \
+English, choose one that fits what they asked, else one unlike the voice now. Then say a short line, read in it. Voices, by \
+their own language: {}. {OWN_VOICE} is flow-say's own English voice, the one the user chose for themselves in flow-say.", listed.join(". ")),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "voice": {"type": "string", "enum": voices, "description": "The voice to read in."},
+                "reads": {"type": "string", "enum": SPOKEN.iter().map(|s| s.code).collect::<Vec<_>>(), "description": "The language it's to read: en, ja, zh, fr, es, it, pt or hi. Its own, left out."}
+            },
+            "required": ["voice"]
+        }
+    })
 }
 
 /// The tools of the assistant's memory (`memory.rs`).
@@ -609,6 +650,18 @@ pub fn parse_call(name: &str, input: &Value) -> Result<ToolCall, String> {
             Some(steps @ Value::Array(_)) => Ok(ToolCall::SetSteps { steps: steps_from(steps) }),
             _ => Err("`steps` must be a list".into()),
         },
+        "change_voice" => {
+            let voice = string("voice")?.trim().to_ascii_lowercase();
+            let known = voice == crate::voice::OWN_VOICE || crate::voice::spoken_by(&voice).is_some();
+            if !known {
+                return Err(format!("`voice` must be one of flow-say's voices that change_voice lists, or {}", crate::voice::OWN_VOICE));
+            }
+            let reads = obj.get("reads").and_then(Value::as_str).map(|r| r.trim().to_ascii_lowercase()).filter(|r| !r.is_empty());
+            if reads.as_deref().is_some_and(|r| !crate::voice::SPOKEN.iter().any(|s| s.code == r)) {
+                return Err("`reads` must be one of the language codes change_voice lists".into());
+            }
+            Ok(ToolCall::ChangeVoice { voice, reads })
+        }
         "read_skill" => Ok(ToolCall::ReadSkill { name: string("name")?.trim().to_string() }),
         "save_skill" => Ok(ToolCall::SaveSkill { name: string("name")?.trim().to_string(), description: string("description")?, body: string("body")? }),
         "ask_helper" => {
@@ -6779,6 +6832,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn change_voice_is_voice_modes_alone_and_takes_only_flow_says_voices() {
+        let named = |set: Toolset| functions(set).iter().any(|f| f["name"] == "change_voice");
+        assert!(named(Toolset { voice: true, ..Toolset::default() }));
+        assert!(!named(Toolset::default()));
+        assert!(!named(Toolset { voice: true, helper: Some(true), ..Toolset::default() }), "never a helper's");
+        let offered = functions(Toolset { voice: true, ..Toolset::default() });
+        let offered = offered.iter().find(|f| f["name"] == "change_voice").unwrap();
+        let listed = offered["input_schema"]["properties"]["voice"]["enum"].as_array().unwrap();
+        assert_eq!(listed.len(), crate::voice::SPOKEN.iter().map(|s| s.voices.len()).sum::<usize>() + 1);
+        let description = offered["description"].as_str().unwrap();
+        assert!(description.contains("bm_george (George, British English, a man)"));
+        assert!(description.contains("French: ff_siwis (Siwis, French, a woman)"));
+        assert!(matches!(parse_call("change_voice", &json!({"voice": "AF_Bella "})), Ok(ToolCall::ChangeVoice { ref voice, .. }) if voice == "af_bella"));
+        assert!(matches!(parse_call("change_voice", &json!({"voice": "default"})), Ok(ToolCall::ChangeVoice { .. })));
+        assert!(matches!(parse_call("change_voice", &json!({"voice": "zf_xiaobei"})), Ok(ToolCall::ChangeVoice { reads: None, .. })));
+        assert!(matches!(parse_call("change_voice", &json!({"voice": "ff_siwis", "reads": "EN"})), Ok(ToolCall::ChangeVoice { reads: Some(ref r), .. }) if r == "en"));
+        assert!(parse_call("change_voice", &json!({"voice": "ff_siwis", "reads": "klingon"})).is_err());
+        for wrong in [json!({"voice": "Samantha"}), json!({"voice": "xf_nobody"}), json!({})] {
+            assert!(parse_call("change_voice", &wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
     fn risk_rules() {
         assert_eq!(command_risk("dir /s *.log"), Risk::Low);
         assert_eq!(command_risk("Get-ChildItem -Recurse | Sort-Object Length"), Risk::Low);
@@ -7727,7 +7803,7 @@ mod tests {
         let names = |set| functions(set).iter().map(|f| f["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert!(names(Toolset { helpers: true, ..Toolset::default() }).contains(&"ask_helper".to_string()));
         assert!(!names(Toolset::default()).contains(&"ask_helper".to_string()));
-        let looks = names(Toolset { memory: true, own: true, helpers: true, skills: false, helper: Some(false) });
+        let looks = names(Toolset { memory: true, own: true, helpers: true, skills: false, helper: Some(false), voice: true });
         assert_eq!(looks, ["run_command", "read_terminal", "read_file", "search_history", "search_journal"]);
         let changes = names(Toolset { helper: Some(true), ..Toolset::default() });
         assert_eq!(changes, ["run_command", "read_terminal", "read_file", "write_file", "search_history"]);

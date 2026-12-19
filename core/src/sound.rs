@@ -848,6 +848,14 @@ fn run(rx: Receiver<Msg>, mut volume: f32) {
     }
 }
 
+/// The name of the system's default output, where it has one Flow can
+/// read (CoreAudio's and WASAPI's; ALSA's default has none worth telling
+/// apart): voice mode remembers by it the speakers it heard itself
+/// through, so headphones plugged in later are listened over again.
+pub fn output_name() -> Option<String> {
+    output::name()
+}
+
 #[cfg(any(target_os = "macos", windows))]
 mod output {
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -857,6 +865,11 @@ mod output {
     use crossbeam_channel::Sender;
 
     use super::{Mixer, Voice};
+
+    pub fn name() -> Option<String> {
+        let device = cpal::default_host().default_output_device()?;
+        device.description().ok().map(|d| d.name().to_string())
+    }
 
     /// The system's output, open, and what its callback reads.
     pub struct Output {
@@ -957,6 +970,10 @@ mod output {
     use super::alsa::Pcm;
     use super::{Mixer, Voice};
 
+    pub fn name() -> Option<String> {
+        None
+    }
+
     /// What's asked of the device, which converts to its own as it must.
     const RATE: u32 = 48_000;
     const CHANNELS: usize = 2;
@@ -1054,6 +1071,10 @@ mod output_tests {
 #[cfg(not(any(target_os = "macos", windows, unix)))]
 mod output {
     use super::Voice;
+
+    pub fn name() -> Option<String> {
+        None
+    }
 
     pub struct Output;
 

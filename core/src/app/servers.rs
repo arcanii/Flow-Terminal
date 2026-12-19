@@ -654,7 +654,7 @@ impl App {
     }
 
     /// The tool the model calls `name`, where it's still offered.
-    fn server_tool(&self, name: &str) -> Option<ServerTool> {
+    pub(super) fn server_tool(&self, name: &str) -> Option<ServerTool> {
         self.server_tools().into_iter().find(|t| t.name == name)
     }
 

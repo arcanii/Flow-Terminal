@@ -66,6 +66,16 @@ pub enum UserEvent {
     NotificationClicked(u64),
     /// The drop-down hotkey was pressed, anywhere (`Platform::register_hotkey`).
     Hotkey,
+    /// A line flow-listen said, read on its `flow-voice` thread
+    /// (`voice::Listener`), or that it ended, by the number Flow gave that
+    /// flow-listen as it started, so one stopped can't speak for the next.
+    Voice(u64, crate::voice::Told),
+    /// flow-say ended a piece Flow had it read (`voice::speak`), by the
+    /// piece's number, never used twice: whether it read it, or why not.
+    VoiceSaid(u64, Result<(), String>),
+    /// The microphones `flow-listen --devices` lists, read as Settings
+    /// opens, for its Microphone row.
+    VoiceDevices(Vec<String>),
     /// This Flow was started again (`Platform::listen_for_starts`): it
     /// comes forward in that start's place.
     StartedAgain,
@@ -117,6 +127,12 @@ pub enum Command {
     ToggleEfficient,
     /// The window kept on top of every other, or not (`window.on_top`).
     ToggleOnTop,
+    /// Voice mode on or off: the assistant hears the user and reads its
+    /// replies aloud (`docs/design/voice-mode.md`).
+    VoiceMode,
+    /// Dictation: words heard put at the assistant's input's caret, never
+    /// sent; while its key is held, or for one turn.
+    Dictate,
     /// Start recording the terminal, or stop the recording under way.
     Record,
     /// Save as theme…: name what's worn now and keep it beside the

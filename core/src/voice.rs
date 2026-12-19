@@ -1,0 +1,1420 @@
+//! Voice mode (`docs/design/voice-mode.md`): what Flow and flow-listen
+//! say to each other (its `--serve`, JSON lines), what of a reply flow-say
+//! reads, the answers a card takes by voice and the double yes high risk
+//! needs, and when the microphone may be open; all of it without a window,
+//! so it's tested alone. The two programs run here too ([`Listener`],
+//! [`speak`]); the window's side is `app/voice.rs`.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+/// The apps voice mode runs, by their names in flowapp's catalog, which
+/// are their programs' names too.
+pub const LISTEN: &str = "flow-listen";
+pub const SAY: &str = "flow-say";
+
+/// The longest line either way, as flow-listen holds it.
+pub const LINE: usize = 64 * 1024;
+
+/// How long a card's question waits for its answer before Flow says once
+/// what it takes, then leaves it to the card.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(20);
+
+/// Settings' choices: seconds before heard words are sent (0 waits for
+/// Enter), seconds with nobody speaking before voice mode stops, the
+/// languages heard, Whisper's models and Kokoro's Japanese voices.
+pub const SEND_AFTER: [f32; 5] = [0.0, 1.0, 1.5, 2.0, 3.0];
+pub const IDLE: [u64; 5] = [0, 60, 120, 300, 600];
+
+/// How long flow-listen's kept for dictation alone after it was last used,
+/// where voice mode never stops by itself (`voice.idle` 0).
+pub const DICTATION_KEPT: u64 = 120;
+pub const LANGUAGES: [&str; 5] = ["auto", "en", "ja", "en,ja", ANY_LANGUAGE];
+
+/// `voice.languages`' choice of every language Whisper knows: flow-listen
+/// takes no list as that.
+pub const ANY_LANGUAGE: &str = "any";
+pub const MODELS: [&str; 2] = ["large-v3-turbo", "small"];
+pub const JAPANESE_VOICES: [&str; 5] = ["jf_alpha", "jf_gongitsune", "jf_nezumi", "jf_tebukuro", "jm_kumo"];
+
+/// flow-say's English voices (`flow-say -v '?'`): American (`a`) and
+/// British (`b`), women's (`f`) and men's (`m`). `voice.english` empty is
+/// flow-say's own: the person's, as `flow-say --person` gave them, else
+/// Heart.
+pub const ENGLISH_VOICES: [&str; 28] = [
+    "af_alloy", "af_aoede", "af_bella", "af_heart", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river", "af_sarah", "af_sky",
+    "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael", "am_onyx", "am_puck", "am_santa",
+    "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable", "bm_george", "bm_lewis",
+];
+
+/// A language flow-say reads, with its voices: the code Flow tells it by
+/// (`reply_language`), its name for the model, and the key under
+/// `[voice]` of the one its replies are read in.
+#[derive(Debug)]
+pub struct Spoken {
+    pub code: &'static str,
+    pub name: &'static str,
+    pub key: &'static str,
+    pub voices: &'static [&'static str],
+}
+
+/// Each language flow-say's voices speak, English first. A reply is read
+/// in the voice set for the language it's written in, which may be
+/// another language's: handed the reply as it is, it reads it the way it
+/// reads its own (Siwis reads English as French would, with her accent,
+/// and its numbers in French), which is what the user asked for
+/// (2026-12-19).
+pub const SPOKEN: [Spoken; 8] = [
+    Spoken { code: "en", name: "English", key: "english", voices: &ENGLISH_VOICES },
+    Spoken { code: "ja", name: "Japanese", key: "japanese", voices: &JAPANESE_VOICES },
+    Spoken { code: "zh", name: "Chinese", key: "chinese", voices: &["zf_xiaobei", "zf_xiaoni", "zf_xiaoxiao", "zf_xiaoyi", "zm_yunjian", "zm_yunxi", "zm_yunxia", "zm_yunyang"] },
+    Spoken { code: "fr", name: "French", key: "french", voices: &["ff_siwis"] },
+    Spoken { code: "es", name: "Spanish", key: "spanish", voices: &["ef_dora", "em_alex", "em_santa"] },
+    Spoken { code: "it", name: "Italian", key: "italian", voices: &["if_sara", "im_nicola"] },
+    Spoken { code: "pt", name: "Portuguese", key: "portuguese", voices: &["pf_dora", "pm_alex", "pm_santa"] },
+    Spoken { code: "hi", name: "Hindi", key: "hindi", voices: &["hf_alpha", "hf_beta", "hm_omega", "hm_psi"] },
+];
+
+/// Every voice, `language`'s own first, for its Settings row.
+pub fn row_voices(language: &Spoken) -> Vec<&'static str> {
+    let mut voices: Vec<&'static str> = language.voices.to_vec();
+    voices.extend(SPOKEN.iter().filter(|other| other.code != language.code).flat_map(|other| other.voices.iter().copied()));
+    voices
+}
+
+/// The language one of flow-say's voices speaks.
+pub fn spoken_by(voice: &str) -> Option<&'static Spoken> {
+    SPOKEN.iter().find(|s| s.voices.contains(&voice))
+}
+
+/// The language with `code`.
+pub fn spoken(code: &str) -> &'static Spoken {
+    SPOKEN.iter().find(|s| s.code == code).unwrap_or(&SPOKEN[0])
+}
+
+/// The voice replies in `language` are read in, as `[voice]` holds it
+/// (English's empty: flow-say's own).
+pub fn voice_for<'a>(config: &'a crate::config::VoiceConfig, language: &Spoken) -> &'a str {
+    match language.key {
+        "japanese" => &config.japanese,
+        "chinese" => &config.chinese,
+        "french" => &config.french,
+        "spanish" => &config.spanish,
+        "italian" => &config.italian,
+        "portuguese" => &config.portuguese,
+        "hindi" => &config.hindi,
+        _ => &config.english,
+    }
+}
+
+fn voice_for_mut<'a>(config: &'a mut crate::config::VoiceConfig, language: &Spoken) -> &'a mut String {
+    match language.key {
+        "japanese" => &mut config.japanese,
+        "chinese" => &mut config.chinese,
+        "french" => &mut config.french,
+        "spanish" => &mut config.spanish,
+        "italian" => &mut config.italian,
+        "portuguese" => &mut config.portuguese,
+        "hindi" => &mut config.hindi,
+        _ => &mut config.english,
+    }
+}
+
+/// Sets `language`'s voice to `pick`, its place in Settings' row (English's
+/// first is flow-say's own).
+pub fn pick_voice(config: &mut crate::config::VoiceConfig, language: &Spoken, pick: usize) {
+    let own = language.key == "english";
+    let voices = row_voices(language);
+    let voice = match (own, pick) {
+        (true, 0) => Some(String::new()),
+        (true, i) => voices.get(i - 1).map(|v| v.to_string()),
+        (false, i) => voices.get(i).map(|v| v.to_string()),
+    };
+    if let Some(voice) = voice {
+        *voice_for_mut(config, language) = voice;
+    }
+}
+
+/// The voice flow-say reads `text` in, by the language it's mostly
+/// written in: none for flow-say's own.
+pub fn reading_voice(config: &crate::config::VoiceConfig, text: &str) -> Option<String> {
+    Some(voice_for(config, spoken(reply_language(text))).to_string()).filter(|v| !v.is_empty())
+}
+
+/// What the assistant's `change_voice` takes for flow-say's own voice.
+pub const OWN_VOICE: &str = "default";
+
+/// How one of flow-say's voices sounds, in English for the model: its
+/// accent and whether it's a woman's or a man's, from its name's first two
+/// letters, then its name ("af_bella": "Bella, American English, a woman").
+pub fn voice_described(voice: &str) -> String {
+    let mut letters = voice.chars();
+    let accent = match letters.next() {
+        Some('a') => "American English",
+        Some('b') => "British English",
+        Some('j') => "Japanese",
+        Some('z') => "Mandarin Chinese",
+        Some('f') => "French",
+        Some('e') => "Spanish",
+        Some('i') => "Italian",
+        Some('p') => "Brazilian Portuguese",
+        Some('h') => "Hindi",
+        _ => "",
+    };
+    let who = match letters.next() {
+        Some('f') => "a woman",
+        Some('m') => "a man",
+        _ => "",
+    };
+    let name = voice.split_once('_').map_or(voice, |(_, n)| n);
+    let mut name: Vec<char> = name.chars().collect();
+    if let Some(first) = name.first_mut() {
+        *first = first.to_ascii_uppercase();
+    }
+    format!("{}, {accent}, {who}", name.into_iter().collect::<String>())
+}
+
+/// Changes the voice replies are read in, as the assistant's
+/// `change_voice` asks: `voice` set for the replies in `reads` (a
+/// language's code), or in its own language where none is given; or
+/// flow-say's own (`OWN_VOICE`) for English. Says what it did, in English
+/// for the model, or why it didn't.
+pub fn change_voice(voice: &str, reads: Option<&str>, config: &mut crate::config::VoiceConfig) -> Result<String, String> {
+    let voice = voice.trim().to_ascii_lowercase();
+    let own_language = if voice == OWN_VOICE {
+        &SPOKEN[0]
+    } else {
+        match spoken_by(&voice) {
+            Some(language) => language,
+            None => return Err(format!("{voice} isn't one of flow-say's voices; choose one of those change_voice lists.")),
+        }
+    };
+    let language = match reads.map(str::trim).filter(|r| !r.is_empty()) {
+        None => own_language,
+        Some(code) => match SPOKEN.iter().find(|s| s.code.eq_ignore_ascii_case(code)) {
+            Some(language) => language,
+            None => return Err(format!("{code} isn't a language flow-say reads; give one of {}.", SPOKEN.iter().map(|s| s.code).collect::<Vec<_>>().join(", "))),
+        },
+    };
+    if voice == OWN_VOICE && language.code != "en" {
+        return Err(format!("{OWN_VOICE} is flow-say's own English voice; for {}, choose a voice.", language.name));
+    }
+    let new = if voice == OWN_VOICE { String::new() } else { voice.clone() };
+    let said = |v: &str| if v.is_empty() { "flow-say's own voice (the user's, as flow-say knows them)".to_string() } else { format!("{v} ({})", voice_described(v)) };
+    let slot = voice_for_mut(config, language);
+    if *slot == new {
+        return Err(format!("Replies in {} are already read in {}.", language.name, said(&new)));
+    }
+    let was = std::mem::replace(slot, new.clone());
+    let lent_words = if own_language.code != language.code {
+        format!(", which reads {} the way it reads {}, with its accent (its numbers too)", language.name, own_language.name)
+    } else {
+        String::new()
+    };
+    let others = "replies in other languages keep their own voices";
+    Ok(format!(
+        "Replies in {} are now read in {}{lent_words}, not {}; the next one in {} is read so, and {others}.",
+        language.name,
+        said(&new),
+        said(&was),
+        language.name
+    ))
+}
+
+/// The language a reply is mostly written in, as `SPOKEN`'s code: by its
+/// letters (kana for Japanese, Chinese characters without them, Devanagari
+/// for Hindi), and among Latin letters by the little words each language
+/// uses most and its accents; English unless another is clearly ahead.
+pub fn reply_language(text: &str) -> &'static str {
+    let (mut kana, mut han, mut devanagari, mut latin) = (0usize, 0usize, 0usize, 0usize);
+    for c in text.chars() {
+        match c as u32 {
+            0x3040..=0x30FF | 0xFF66..=0xFF9F => kana += 1,
+            0x3400..=0x4DBF | 0x4E00..=0x9FFF => han += 1,
+            0x0900..=0x097F => devanagari += 1,
+            _ if c.is_alphabetic() && (c.is_ascii() || ('\u{C0}'..='\u{24F}').contains(&c)) => latin += 1,
+            _ => {}
+        }
+    }
+    if kana + han > 0 && (kana + han) * 3 > latin {
+        // Japanese is never long without kana; Chinese has none.
+        return if kana * 5 >= han { "ja" } else { "zh" };
+    }
+    if devanagari > 0 && devanagari * 3 > latin {
+        return "hi";
+    }
+    const WORDS: [(&str, &[&str]); 5] = [
+        ("en", &["the", "and", "is", "are", "you", "to", "of", "it", "that", "this", "with", "for", "was", "have", "in", "on", "i", "can", "will", "not", "be", "your", "my", "what", "there"]),
+        ("fr", &["le", "la", "les", "des", "est", "et", "une", "un", "qui", "pas", "pour", "dans", "vous", "je", "ne", "du", "au", "avec", "sur", "ce", "cette", "sont", "mais", "il", "nous", "c'est", "j'ai", "votre", "être"]),
+        ("es", &["el", "la", "los", "las", "es", "y", "que", "de", "en", "un", "una", "por", "para", "no", "con", "lo", "se", "su", "está", "son", "pero", "más", "yo", "usted", "tu", "hay", "puedo", "del"]),
+        ("it", &["il", "la", "le", "che", "di", "è", "e", "un", "una", "per", "non", "con", "sono", "del", "della", "gli", "lo", "ma", "più", "io", "questo", "questa", "ci", "anche"]),
+        ("pt", &["o", "a", "os", "as", "que", "de", "é", "e", "um", "uma", "não", "para", "com", "você", "do", "da", "em", "no", "na", "se", "mas", "mais", "eu", "isso", "está", "são", "pode"]),
+    ];
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower.split(|c: char| !(c.is_alphabetic() || c == '\'' || c == '’')).filter(|w| !w.is_empty()).collect();
+    let mut scores = [0usize; 5];
+    for word in &words {
+        for (i, (_, list)) in WORDS.iter().enumerate() {
+            if list.contains(word) {
+                scores[i] += 2;
+            }
+        }
+    }
+    // Accents only one or two of them write.
+    for c in lower.chars() {
+        let hints: &[usize] = match c {
+            'ç' => &[1, 4],
+            'œ' | 'ê' | 'î' | 'û' | 'ë' | 'ï' => &[1],
+            'ñ' | '¿' | '¡' => &[2],
+            'ã' | 'õ' => &[4],
+            'ì' | 'ò' => &[3],
+            'è' | 'à' | 'ù' => &[1, 3],
+            'á' | 'í' | 'ó' | 'ú' => &[2, 4],
+            _ => &[],
+        };
+        for &i in hints {
+            scores[i] += 1;
+        }
+    }
+    let english = scores[0];
+    let (best, &score) = scores.iter().enumerate().skip(1).max_by_key(|(_, s)| **s).unwrap_or((0, &0));
+    if score >= 4 && score * 2 > english * 3 {
+        WORDS[best].0
+    } else {
+        "en"
+    }
+}
+
+/// The languages Whisper knows, by the codes it takes.
+const WHISPER: [&str; 100] = [
+    "en", "zh", "de", "es", "ru", "ko", "fr", "ja", "pt", "tr", "pl", "ca", "nl", "ar", "sv", "it", "id", "hi", "fi", "vi", "he", "uk", "el", "ms", "cs", "ro", "da",
+    "hu", "ta", "no", "th", "ur", "hr", "bg", "lt", "la", "mi", "ml", "cy", "sk", "te", "fa", "lv", "bn", "sr", "az", "sl", "kn", "et", "mk", "br", "eu", "is", "hy",
+    "ne", "mn", "bs", "kk", "sq", "sw", "gl", "mr", "pa", "si", "km", "sn", "yo", "so", "af", "oc", "ka", "be", "tg", "sd", "gu", "am", "yi", "lo", "uz", "fo", "ht",
+    "ps", "tk", "nn", "mt", "sa", "lb", "my", "bo", "tl", "mg", "as", "tt", "haw", "ln", "ha", "ba", "jw", "su", "yue",
+];
+
+// ---- flow-listen's lines ----------------------------------------------------
+
+/// What flow-listen tells Flow, a line each.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Told {
+    /// The model is loaded: listening may start.
+    Ready,
+    /// The model isn't there yet: this many bytes to fetch, on the user's yes.
+    Missing { bytes: u64 },
+    Fetching { done: u64, of: u64 },
+    /// The microphone opened, or closed.
+    Open,
+    Closed,
+    /// How loud it is, 0 to 1, about ten times a second while it's open.
+    Level(f32),
+    /// Someone started speaking, or stopped.
+    Speech(bool),
+    /// A turn heard, as text.
+    Heard { text: String, language: String },
+    /// Something went wrong, of a kind Flow says in the user's words, and
+    /// a detail for the log.
+    Error { kind: String, detail: String },
+    /// Its standard output closed: it ended.
+    Ended,
+}
+
+/// A line from flow-listen, read; none for one that isn't any of these,
+/// which goes to the log.
+pub fn read(line: &str) -> Option<Told> {
+    if line.len() > LINE {
+        return None;
+    }
+    let value: Value = serde_json::from_str(line).ok()?;
+    let object = value.as_object()?;
+    let (kind, body) = object.iter().next()?;
+    let number = |key: &str| body.get(key).and_then(Value::as_u64);
+    let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
+    Some(match kind.as_str() {
+        "ready" => Told::Ready,
+        "missing" => Told::Missing { bytes: number("bytes")? },
+        "fetching" => Told::Fetching { done: number("done")?, of: number("of")? },
+        "open" => Told::Open,
+        "closed" => Told::Closed,
+        "level" => Told::Level(body.as_f64()?.clamp(0.0, 1.0) as f32),
+        "speech" => Told::Speech(body.as_bool()?),
+        "heard" => Told::Heard { text: heard_text(body.get("text")?.as_str()?), language: text("language") },
+        "error" => Told::Error { kind: text("kind"), detail: text("detail") },
+        _ => return None,
+    })
+}
+
+/// What a listen is for: a turn that becomes the user's message, a card's
+/// yes or no (short, and ended by a shorter pause), or words put at the
+/// input's caret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Purpose {
+    Turn,
+    Answer,
+    Dictate,
+}
+
+/// The line asking flow-listen to listen once: among `languages` (none,
+/// any of Whisper's), with the microphone named `device` (empty, the
+/// system's default).
+pub fn listen(languages: &[String], purpose: Purpose, device: &str) -> String {
+    let mut listen = json!({ "for": if purpose == Purpose::Answer { "answer" } else { "turn" } });
+    if !languages.is_empty() {
+        listen["languages"] = json!(languages);
+    }
+    if !device.trim().is_empty() {
+        listen["device"] = json!(device);
+    }
+    json!({ "listen": listen }).to_string()
+}
+
+/// The line closing the microphone, dropping what it was hearing.
+pub const HOLD: &str = r#"{"hold":true}"#;
+
+/// The line fetching the model, only after the user's yes.
+pub const FETCH: &str = r#"{"fetch":true}"#;
+
+/// What was heard, as the user would type it: no control character (a line
+/// break a space), at most as much as the panel's input holds.
+pub fn heard_text(text: &str) -> String {
+    let plain: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let words: Vec<&str> = plain.split_whitespace().collect();
+    words.join(" ").chars().take(crate::panel_input::Input::MOST).collect()
+}
+
+/// The languages flow-listen chooses among, from `setting` (`voice.languages`:
+/// "auto", or codes parted by commas), the interface's language and the
+/// system's: for "auto", those of the two that Whisper knows, in that
+/// order, each once.
+pub fn languages(setting: &str, interface: &str, system: &[String]) -> Vec<String> {
+    let codes: Vec<String> = match setting.trim() {
+        ANY_LANGUAGE => return Vec::new(),
+        "" | "auto" => std::iter::once(interface.to_string()).chain(system.iter().cloned()).collect(),
+        given => given.split(',').map(str::to_string).collect(),
+    };
+    let mut chosen: Vec<String> = Vec::new();
+    for code in codes {
+        let primary = code.trim().split(['-', '_', '.', '@']).next().unwrap_or_default().to_ascii_lowercase();
+        // The system's codes, where Whisper's differ.
+        let whisper = match primary.as_str() {
+            "nb" => "no",
+            "iw" => "he",
+            "jv" => "jw",
+            "fil" => "tl",
+            other => other,
+        };
+        if WHISPER.contains(&whisper) && !chosen.iter().any(|c| c == whisper) {
+            chosen.push(whisper.to_string());
+        }
+    }
+    chosen
+}
+
+// ---- what's read aloud ------------------------------------------------------
+
+/// What flow-say reads of a reply's markdown: its prose, list items and
+/// headings, a link's words without its address; not its fenced blocks,
+/// inline code, tables, bare addresses or paths, which stay on screen.
+/// Each line ends as a sentence, so they aren't run together.
+pub fn speakable(markdown: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut fence: Option<String> = None;
+    for line in markdown.lines() {
+        let trimmed = line.trim_start();
+        // A fence opens with three or more backticks or tildes, and the same
+        // closes it.
+        let marks: String = trimmed.chars().take_while(|&c| c == '`' || c == '~').collect();
+        if marks.len() >= 3 && marks.chars().all(|c| c == marks.chars().next().unwrap_or('`')) {
+            match &fence {
+                Some(open) if marks.starts_with(open.as_str()) && trimmed[marks.len()..].trim().is_empty() => fence = None,
+                Some(_) => {}
+                None => fence = Some(marks),
+            }
+            continue;
+        }
+        if fence.is_some() || trimmed.starts_with('|') {
+            continue;
+        }
+        let mut text = trimmed.trim_start_matches('#').trim_start_matches('>').trim_start();
+        // A list's bullet or number.
+        for bullet in ["- ", "* ", "+ "] {
+            if let Some(rest) = text.strip_prefix(bullet) {
+                text = rest;
+            }
+        }
+        if let Some(dot) = text.find(['.', ')']).filter(|&at| at > 0 && at <= 3 && text[..at].chars().all(|c| c.is_ascii_digit())) {
+            if text[dot + 1..].starts_with(' ') {
+                text = &text[dot + 2..];
+            }
+        }
+        let said = spoken_words(text);
+        if said.is_empty() {
+            continue;
+        }
+        let ends = said.ends_with(['.', '!', '?', ':', ';', '。', '！', '？', '…']);
+        out.push(match (ends, mostly_japanese(&said)) {
+            (true, _) => said,
+            (false, true) => said + "。",
+            (false, false) => said + ".",
+        });
+    }
+    out.join(" ")
+}
+
+/// A line's words as they're read: code spans out, a link's words kept and
+/// its address out, a picture out, emphasis marks out, and the words that
+/// are addresses or paths left out.
+fn spoken_words(line: &str) -> String {
+    let mut kept = String::new();
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            // A code span, to the run of backticks that closes it.
+            '`' => {
+                let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+                let close = (i + run..chars.len()).find(|&j| chars[j..].iter().take_while(|&&c| c == '`').count() == run);
+                i = match close {
+                    Some(j) => j + run,
+                    None => chars.len(),
+                };
+                kept.push(' ');
+            }
+            // A picture: none of it.
+            '!' if chars.get(i + 1) == Some(&'[') => {
+                i = link_end(&chars, i + 1).map_or(i + 1, |(_, end)| end);
+            }
+            // A link: its words.
+            '[' => match link_end(&chars, i) {
+                Some((words, end)) => {
+                    kept.push_str(&words);
+                    i = end;
+                }
+                None => {
+                    kept.push('[');
+                    i += 1;
+                }
+            },
+            '*' => i += 1,
+            '_' if chars.get(i + 1) == Some(&'_') => i += 2,
+            c => {
+                kept.push(c);
+                i += 1;
+            }
+        }
+    }
+    // A mark left alone where the code or the path beside it went says nothing.
+    let words: Vec<&str> = kept.split_whitespace().filter(|word| !is_address_or_path(word) && word.chars().any(char::is_alphanumeric)).collect();
+    words.join(" ")
+}
+
+/// A markdown link starting at `chars[at]` (its `[`): its words, and where
+/// it ends.
+fn link_end(chars: &[char], at: usize) -> Option<(String, usize)> {
+    let close = (at + 1..chars.len()).find(|&j| chars[j] == ']')?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = (close + 2..chars.len()).find(|&j| chars[j] == ')')?;
+    Some((chars[at + 1..close].iter().collect(), end + 1))
+}
+
+/// Whether a word is an address or a path, which is shown, not read.
+fn is_address_or_path(word: &str) -> bool {
+    let word = word.trim_matches(|c: char| matches!(c, '(' | ')' | '"' | '\'' | ',' | '.' | ';' | ':' | '!' | '?' | '<' | '>'));
+    let lower = word.to_ascii_lowercase();
+    if lower.contains("://") || lower.starts_with("www.") || lower.starts_with("mailto:") {
+        return true;
+    }
+    if word.contains('\\') || word.starts_with('/') || word.starts_with("~/") || word.starts_with("./") || word.starts_with("../") {
+        return word.len() > 1;
+    }
+    // `src/main.rs`, `a/b/c`; but "and/or" is words.
+    let slashes = word.matches('/').count();
+    slashes >= 2 || (slashes == 1 && word.rsplit('/').next().is_some_and(|last| last.contains('.')))
+}
+
+/// Whether `text` is mostly Japanese: more kana and kanji, each counted
+/// thrice since one says as much as a few letters, than Latin letters. A
+/// Kokoro voice speaks its own language alone, so such a piece is read in
+/// a Japanese voice.
+pub fn mostly_japanese(text: &str) -> bool {
+    let (mut japanese, mut latin) = (0usize, 0usize);
+    for c in text.chars() {
+        if is_japanese(c) {
+            japanese += 1;
+        } else if c.is_ascii_alphabetic() {
+            latin += 1;
+        }
+    }
+    japanese > 0 && japanese * 3 > latin
+}
+
+/// Kana, kanji (and so Chinese characters) and half-width katakana.
+fn is_japanese(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xFF66..=0xFF9F)
+}
+
+// ---- answering a card ---------------------------------------------------
+
+/// The words that answer a card, English and Japanese whatever the
+/// interface's language, a phrase of the turn each: whole phrases first,
+/// then English phrases made only of `ANSWER_WORDS` with a yes or a no in
+/// them, and Japanese ones made only of these.
+const YES: [&str; 26] = [
+    "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "go ahead", "run it", "do it", "yes please", "please do", "sounds good", "go for it",
+    "はい", "ええ", "うん", "お願いします", "お願い", "どうぞ", "実行して", "実行してください", "実行", "オッケー", "いいよ", "そうして",
+];
+const NO: [&str; 22] = [
+    "no", "nope", "skip", "stop", "cancel", "don't", "do not", "no thanks", "no thank you", "skip it", "not now",
+    "いいえ", "いや", "やめて", "やめてください", "キャンセル", "だめ", "しないで", "実行しないで", "スキップ", "ノー", "今はいい",
+];
+/// The words that say yes, and no; a phrase with a no in it is a no,
+/// whatever else, since skipping is never the harm.
+const YES_WORDS: [&str; 14] = ["yes", "yeah", "yep", "yup", "sure", "ok", "okay", "alright", "absolutely", "definitely", "go", "run", "do", "proceed"];
+const NO_WORDS: [&str; 10] = ["no", "nope", "skip", "stop", "cancel", "don't", "dont", "not", "never", "nah"];
+/// What may come with them: "yes, go ahead and run it please".
+const ANSWER_WORDS: [&str; 26] = [
+    "it", "ahead", "please", "that", "that's", "thats", "fine", "now", "and", "thanks", "thank", "you", "right", "all", "the", "command", "let's",
+    "lets", "for", "sounds", "good", "i'm", "im", "this", "one", "then",
+];
+
+/// The answer a turn heard gives a card: yes, no, or none (anything else,
+/// such as "yes, and then delete the rest", or a yes and a no). Each
+/// phrase (Whisper's punctuation parts them) must answer, and the same.
+pub fn answer(heard: &str) -> Option<bool> {
+    // "O.K." isn't three phrases.
+    let heard = heard.replace("O.K.", "OK").replace("o.k.", "ok").replace("O.k.", "Ok");
+    let mut said = None;
+    for (_, phrase) in phrases(&heard) {
+        // A phrase of only "please" or "thanks" goes with the others.
+        let Some(this) = phrase_answer(phrase)? else { continue };
+        if said.is_some_and(|s| s != this) {
+            return None;
+        }
+        said = Some(this);
+    }
+    said
+}
+
+/// One phrase's answer: yes, no, nothing either way (none inside), or
+/// none at all, where it says anything else.
+fn phrase_answer(phrase: &str) -> Option<Option<bool>> {
+    if whole_turn_is(phrase, &YES) {
+        return Some(Some(true));
+    }
+    if whole_turn_is(phrase, &NO) {
+        return Some(Some(false));
+    }
+    let lower = phrase.to_lowercase().replace('’', "'");
+    if lower.chars().any(is_japanese) {
+        let squashed: String = lower.chars().filter(|c| c.is_alphanumeric()).collect();
+        return if made_of(&squashed, &NO) {
+            Some(Some(false))
+        } else if made_of(&squashed, &YES) {
+            Some(Some(true))
+        } else {
+            None
+        };
+    }
+    let words: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| !w.is_empty()).collect();
+    if words.is_empty() || !words.iter().all(|w| YES_WORDS.contains(w) || NO_WORDS.contains(w) || ANSWER_WORDS.contains(w)) {
+        return None;
+    }
+    if words.iter().any(|w| NO_WORDS.contains(w)) {
+        Some(Some(false))
+    } else if words.iter().any(|w| YES_WORDS.contains(w)) {
+        Some(Some(true))
+    } else {
+        Some(None)
+    }
+}
+
+/// Whether `text` is nothing but `parts` one after another ("はい実行して").
+fn made_of(text: &str, parts: &[&str]) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let mut ends = vec![false; text.len() + 1];
+    ends[0] = true;
+    for at in 0..text.len() {
+        if !ends[at] || !text.is_char_boundary(at) {
+            continue;
+        }
+        for part in parts.iter().filter(|p| p.chars().any(is_japanese)) {
+            if text[at..].starts_with(part) {
+                ends[at + part.len()] = true;
+            }
+        }
+    }
+    ends[text.len()]
+}
+
+/// A turn's phrases, as Whisper's punctuation parts them, each with where
+/// it begins; none empty.
+fn phrases(heard: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (at, c) in heard.char_indices() {
+        if matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '…' | '—' | '。' | '、' | '！' | '？' | '，' | '；' | '：') {
+            if heard[start..at].chars().any(char::is_alphanumeric) {
+                out.push((start, heard[start..at].trim()));
+            }
+            start = at + c.len_utf8();
+        }
+    }
+    if heard[start..].chars().any(char::is_alphanumeric) {
+        out.push((start, heard[start..].trim()));
+    }
+    out
+}
+
+/// Whether the whole of a turn heard is one of `words`, its punctuation,
+/// case and spaces aside (Whisper writes Japanese without spaces, and
+/// English with its own commas and stops).
+fn whole_turn_is(heard: &str, words: &[&str]) -> bool {
+    let lower = heard.to_lowercase();
+    let spaced: String = lower.chars().map(|c| if c.is_alphanumeric() || c == '\'' || c == '’' { c } else { ' ' }).collect::<String>().replace('’', "'");
+    let spaced = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    let squashed: String = spaced.chars().filter(|c| !c.is_whitespace()).collect();
+    !spaced.is_empty() && words.iter().any(|w| *w == spaced || w.replace(' ', "") == squashed)
+}
+
+// ---- speaking over Flow -------------------------------------------------
+
+/// What's said only to stop Flow reading, English and Japanese: the whole
+/// turn, which then goes nowhere rather than to the assistant as a message.
+const STOPPING: [&str; 30] = [
+    "stop", "stop it", "stop please", "please stop", "stop stop", "wait", "wait wait", "hold on", "hang on", "quiet", "be quiet", "shh", "shush", "enough",
+    "that's enough", "ok", "okay", "ok stop", "okay stop", "thanks", "thank you", "got it", "never mind", "ストップ", "止めて", "とめて", "待って", "まって",
+    "静かに", "もういい",
+];
+
+/// Whether a turn that spoke over Flow only stopped it.
+pub fn only_stopping(heard: &str) -> bool {
+    whole_turn_is(heard, &STOPPING)
+}
+
+/// What Flow had just read aloud, for telling its echo: the end of the
+/// piece read before (`before`), and as much of the start of the one
+/// being read (`now`) as it can have read in `read_for`, generously, since
+/// flow-say takes a moment to begin. Flow can't echo what it hasn't said.
+pub fn just_read(before: Option<&str>, now: &str, read_for: Duration) -> String {
+    let mut words: Vec<String> = before.map(echo_words).unwrap_or_default();
+    words.drain(..words.len().saturating_sub(BEFORE_WORDS));
+    // Words a second, or pairs of Chinese or Japanese characters.
+    let rate = if matches!(reply_language(now), "ja" | "zh") { 8.0 } else { 3.5 };
+    let reach = ((read_for.as_secs_f32() + 0.5) * rate).ceil() as usize + 2;
+    words.extend(echo_words(now).into_iter().take(reach));
+    words.join(" ")
+}
+
+/// How many of the piece before's last words may still be heard back.
+const BEFORE_WORDS: usize = 10;
+
+/// Whether what was heard as Flow read was Flow itself, through the
+/// speakers and back in at the microphone: three quarters of it, or
+/// more, is a run of `said` (`just_read`) word for word. Words are
+/// compared as they're written, a pair of Chinese or Japanese characters
+/// at a time, since Whisper writes them without spaces. What the user
+/// says back may share a word or two with what they heard, but seldom
+/// a run of what Flow had only just begun.
+pub fn echo_of(heard: &str, said: &str) -> bool {
+    let heard = echo_words(heard);
+    if heard.is_empty() {
+        return false;
+    }
+    let said = echo_words(said);
+    // The longest run of words both have, in order (they're short).
+    let mut longest = 0;
+    let mut run = vec![0usize; said.len() + 1];
+    for h in &heard {
+        for j in (0..said.len()).rev() {
+            run[j + 1] = if *h == said[j] { run[j] + 1 } else { 0 };
+            longest = longest.max(run[j + 1]);
+        }
+    }
+    longest * 4 >= heard.len() * 3
+}
+
+/// A turn heard with Flow's echo taken off its start: from its first
+/// phrase that isn't the echo of `said`, as it was written; empty where
+/// every phrase is.
+pub fn without_echo<'a>(heard: &'a str, said: &str) -> &'a str {
+    for (start, phrase) in phrases(heard) {
+        if !echo_of(phrase, said) {
+            return heard[start..].trim();
+        }
+    }
+    ""
+}
+
+/// A text's words for [`echo_of`]: Latin and other spaced words whole and
+/// lowercase, runs of Chinese and Japanese characters in overlapping
+/// pairs (one alone as itself).
+fn echo_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut run: Vec<char> = Vec::new();
+    let end_run = |run: &mut Vec<char>, words: &mut Vec<String>| {
+        match run.len() {
+            0 => {}
+            1 => words.push(run[0].to_string()),
+            _ => words.extend(run.windows(2).map(|pair| pair.iter().collect::<String>())),
+        }
+        run.clear();
+    };
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if is_japanese(c) {
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+            run.push(c);
+        } else if c.is_alphanumeric() || c == '\'' || c == '’' {
+            end_run(&mut run, &mut words);
+            word.push(if c == '’' { '\'' } else { c });
+        } else {
+            end_run(&mut run, &mut words);
+            if !word.is_empty() {
+                words.push(std::mem::take(&mut word));
+            }
+        }
+    }
+    end_run(&mut run, &mut words);
+    if !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// A card being answered by voice: whether it's high risk, which needs
+/// two yeses, how many it has, and whether Flow has already said once
+/// what it takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asking {
+    pub high: bool,
+    pub yeses: u8,
+    pub reminded: bool,
+}
+
+/// What comes after a turn heard for a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// Run it: one yes, or two for high risk.
+    Run,
+    /// A no: skipped, as Skip does.
+    Skip,
+    /// High risk's first yes: "Are you really sure?"
+    Again,
+    /// Anything else, or nothing for [`ANSWER_WAIT`], the first time:
+    /// "Please say yes or no, or use the card."
+    Remind,
+    /// The second time: it's left to the card's keys and clicks.
+    LeaveToCard,
+}
+
+impl Asking {
+    pub fn new(high: bool) -> Self {
+        Self { high, yeses: 0, reminded: false }
+    }
+
+    /// What comes after `answer` (none for anything else, or nothing heard).
+    pub fn heard(&mut self, answer: Option<bool>) -> Next {
+        match answer {
+            Some(false) => Next::Skip,
+            Some(true) => {
+                self.yeses += 1;
+                if !self.high || self.yeses >= 2 {
+                    Next::Run
+                } else {
+                    Next::Again
+                }
+            }
+            None if self.reminded => Next::LeaveToCard,
+            None => {
+                self.reminded = true;
+                Next::Remind
+            }
+        }
+    }
+}
+
+// ---- when the microphone is open ---------------------------------------------
+
+/// How things stand, for [`wants`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Now {
+    /// flow-listen's model is loaded.
+    pub ready: bool,
+    /// Voice mode is on (else flow-listen runs for dictation alone).
+    pub mode: bool,
+    /// Dictation was asked for: `/dictate`, or its key held.
+    pub dictating: bool,
+    /// The assistant is at work: a turn, or its tools.
+    pub busy: bool,
+    /// Flow is speaking, or has something waiting to be read.
+    pub speaking: bool,
+    /// What Flow is reading may be spoken over (`voice.interrupt`): a
+    /// reply, or a card's question that isn't high risk, through an output
+    /// it hasn't heard itself in. A card's question so is answered as it's
+    /// read.
+    pub over: bool,
+    /// A card waits for the user.
+    pub card: bool,
+    /// The card waiting has had its question read in full, and is answered
+    /// by voice.
+    pub card_asked: bool,
+    /// Something voice must never answer is in front: Settings, an outside
+    /// app's card, an MCP server's question, the key dialog, ….
+    pub blocked: bool,
+    /// The user kept the words heard, or is typing: held until the input's
+    /// sent or emptied.
+    pub held: bool,
+}
+
+/// Whether the microphone should be open, and for what. In voice mode it
+/// always is, from Talk until it's turned off (asked for by the user on
+/// 2026-12-19): while the assistant works, while Flow reads, while a card
+/// waits, and while something voice mustn't answer is in front, where
+/// what's heard then goes is Flow's to decide as it's heard. A card's
+/// question that's been read, or is read where it may be spoken over
+/// (`over`), is listened to for its answer. Dictation alone, outside voice
+/// mode, listens only while nothing else holds it.
+pub fn wants(now: Now) -> Option<Purpose> {
+    if !now.ready {
+        return None;
+    }
+    if now.mode {
+        if now.dictating && !now.speaking {
+            return Some(Purpose::Dictate);
+        }
+        if now.card && (now.card_asked || (now.speaking && now.over)) {
+            return Some(Purpose::Answer);
+        }
+        return Some(Purpose::Turn);
+    }
+    if now.blocked || now.busy || now.speaking || !now.dictating {
+        return None;
+    }
+    Some(Purpose::Dictate)
+}
+
+/// The locale key of the words for an error of `kind` from flow-listen,
+/// and whether it ends voice mode; none for one that only goes to the log.
+pub fn error_words(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        "microphone-refused" => "voice.error.refused",
+        "microphone-silent" => crate::platform::per_os("voice.error.silent_mac", "voice.error.silent_windows", "voice.error.silent"),
+        "no-microphone" => "voice.error.no_microphone",
+        "microphone" => "voice.error.microphone",
+        "model" => "voice.error.model",
+        "fetch" => "voice.error.fetch",
+        _ => return None,
+    })
+}
+
+// ---- the programs -------------------------------------------------------
+
+/// The program flowapp installed for `app`, under its folder `root`
+/// (`apps::dir()`): its copy in `bin/`, only where `installed.json` lists
+/// the app with that program, never one found on the PATH.
+pub fn installed(app: &str, root: &Path) -> Option<PathBuf> {
+    let installed = crate::apps::Installed::load(root);
+    let kept = installed.apps.get(app)?;
+    let name = format!("{app}{}", std::env::consts::EXE_SUFFIX);
+    if !kept.programs.iter().any(|p| p == app || *p == name) {
+        return None;
+    }
+    let program = root.join("bin").join(&name);
+    program.is_file().then_some(program)
+}
+
+/// flow-listen serving Flow (`--serve`): its standard input for Flow's
+/// lines, its standard output read on a thread of its own.
+pub struct Listener {
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+}
+
+impl Listener {
+    /// Starts `program` serving, with Whisper's `model`, each line it tells
+    /// handed to `told` on a `flow-voice` thread, then [`Told::Ended`].
+    pub fn start(program: &Path, model: &str, told: impl Fn(Told) + Send + 'static) -> std::io::Result<Self> {
+        let mut command = Command::new(program);
+        command.arg("--serve");
+        if model != MODELS[0] {
+            command.args(["--model", model]);
+        }
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take();
+        if let Some(out) = child.stdout.take() {
+            std::thread::Builder::new().name("flow-voice".into()).spawn(move || {
+                for line in lines(out) {
+                    match read(&line) {
+                        Some(said) => told(said),
+                        None => log::info!("flow-listen said what Flow doesn't read: {}", line.chars().take(200).collect::<String>()),
+                    }
+                }
+                told(Told::Ended);
+            })?;
+        }
+        if let Some(err) = child.stderr.take() {
+            std::thread::Builder::new().name("flow-voice-log".into()).spawn(move || {
+                for line in lines(err) {
+                    log::info!("flow-listen: {line}");
+                }
+            })?;
+        }
+        Ok(Self { child: Some(child), stdin })
+    }
+
+    /// Writes `line` to it; false where it's gone.
+    pub fn say(&mut self, line: &str) -> bool {
+        let Some(stdin) = self.stdin.as_mut() else { return false };
+        let written = stdin.write_all(format!("{line}\n").as_bytes()).and_then(|()| stdin.flush());
+        if let Err(why) = &written {
+            log::warn!("couldn't tell flow-listen {line}: {why}");
+        }
+        written.is_ok()
+    }
+}
+
+impl Drop for Listener {
+    /// Its standard input closed, which ends it; killed if it hasn't ended
+    /// a second later.
+    fn drop(&mut self) {
+        self.stdin = None;
+        if let Some(mut child) = self.child.take() {
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                child.kill().ok();
+                child.wait().ok();
+            });
+        }
+    }
+}
+
+/// `input`'s lines, each at most [`LINE`] bytes (the rest of a longer one
+/// passed over), until it ends.
+fn lines(input: impl Read) -> impl Iterator<Item = String> {
+    let mut input = BufReader::new(input);
+    std::iter::from_fn(move || {
+        let mut line = Vec::new();
+        let read = input.by_ref().take(LINE as u64 + 1).read_until(b'\n', &mut line).ok()?;
+        if read == 0 {
+            return None;
+        }
+        if line.last() != Some(&b'\n') && line.len() > LINE {
+            // Too long: the rest of it passed over.
+            let mut rest = Vec::new();
+            input.read_until(b'\n', &mut rest).ok()?;
+            return Some(String::new());
+        }
+        Some(String::from_utf8_lossy(&line).trim().to_string())
+    })
+    .filter(|line| !line.is_empty())
+}
+
+/// flow-say reading a piece aloud: stopped by [`Speaker::stop`] or when
+/// dropped.
+pub struct Speaker {
+    stop: Arc<AtomicBool>,
+}
+
+impl Speaker {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Reads `text` aloud with `program` (`flow-say -f -`, in `voice` where
+/// given), its text on standard input; `done` is told once it ends, whether
+/// it ended well, unless it was stopped.
+pub fn speak(program: &Path, voice: Option<&str>, text: &str, done: impl FnOnce(Result<(), String>) + Send + 'static) -> std::io::Result<Speaker> {
+    let mut command = Command::new(program);
+    if let Some(voice) = voice {
+        command.args(["-v", voice]);
+    }
+    command.args(["-f", "-"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
+    let mut child = command.spawn()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::clone(&stop);
+    let text = text.to_string();
+    let mut stdin = child.stdin.take();
+    let err = child.stderr.take();
+    std::thread::Builder::new().name("flow-say".into()).spawn(move || {
+        if let Some(mut stdin) = stdin.take() {
+            stdin.write_all(text.as_bytes()).ok();
+        }
+        // What it says when it fails, for the log.
+        let said = std::thread::spawn(move || {
+            let mut said = String::new();
+            if let Some(mut err) = err {
+                err.by_ref().take(4096).read_to_string(&mut said).ok();
+            }
+            said
+        });
+        loop {
+            if stopped.load(Ordering::Relaxed) {
+                child.kill().ok();
+                child.wait().ok();
+                return;
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let said = said.join().unwrap_or_default();
+                    done(if status.success() { Ok(()) } else { Err(format!("{status}: {}", said.trim())) });
+                    return;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+                Err(why) => {
+                    done(Err(why.to_string()));
+                    return;
+                }
+            }
+        }
+    })?;
+    Ok(Speaker { stop })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_listens_lines_are_read_and_others_passed_over() {
+        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "device": "MacBook Pro Microphone", "gpu": "Metal"}}"#), Some(Told::Ready));
+        assert_eq!(read(r#"{"missing": {"bytes": 574926293}}"#), Some(Told::Missing { bytes: 574_926_293 }));
+        assert_eq!(read(r#"{"fetching": {"done": 10, "of": 20}}"#), Some(Told::Fetching { done: 10, of: 20 }));
+        assert_eq!(read(r#"{"open": true}"#), Some(Told::Open));
+        assert_eq!(read(r#"{"closed": true}"#), Some(Told::Closed));
+        assert_eq!(read(r#"{"level": 0.27}"#), Some(Told::Level(0.27)));
+        assert_eq!(read(r#"{"level": 3}"#), Some(Told::Level(1.0)));
+        assert_eq!(read(r#"{"speech": true}"#), Some(Told::Speech(true)));
+        assert_eq!(
+            read(r#"{"heard": {"text": "Run the tests\u001b[31m again,\n please.", "language": "en", "seconds": 3.1, "took": 0.6}}"#),
+            Some(Told::Heard { text: "Run the tests [31m again, please.".into(), language: "en".into() })
+        );
+        assert_eq!(
+            read(r#"{"error": {"kind": "microphone-silent", "detail": "two seconds of exact silence"}}"#),
+            Some(Told::Error { kind: "microphone-silent".into(), detail: "two seconds of exact silence".into() })
+        );
+        assert_eq!(read("not json"), None);
+        assert_eq!(read(r#"{"what": true}"#), None);
+        assert_eq!(read(r#"{"missing": {}}"#), None);
+        assert_eq!(read(&format!(r#"{{"heard": {{"text": "{}"}}}}"#, "a".repeat(LINE))), None);
+    }
+
+    #[test]
+    fn flows_lines_say_what_to_listen_for() {
+        let both = vec!["en".to_string(), "ja".to_string()];
+        let line: Value = serde_json::from_str(&listen(&both, Purpose::Turn, "")).unwrap();
+        assert_eq!(line, json!({"listen": {"for": "turn", "languages": ["en", "ja"]}}));
+        let line: Value = serde_json::from_str(&listen(&[], Purpose::Answer, "USB Mic")).unwrap();
+        assert_eq!(line, json!({"listen": {"for": "answer", "device": "USB Mic"}}));
+        let line: Value = serde_json::from_str(&listen(&[], Purpose::Dictate, " ")).unwrap();
+        assert_eq!(line, json!({"listen": {"for": "turn"}}));
+        assert_eq!(serde_json::from_str::<Value>(HOLD).unwrap(), json!({"hold": true}));
+        assert_eq!(serde_json::from_str::<Value>(FETCH).unwrap(), json!({"fetch": true}));
+    }
+
+    #[test]
+    fn whats_heard_is_typed_text_held_to_the_inputs_room() {
+        assert_eq!(heard_text("  hello\u{7}\tthere \r\n friend "), "hello there friend");
+        assert_eq!(heard_text(&"あ".repeat(crate::panel_input::Input::MOST + 10)).chars().count(), crate::panel_input::Input::MOST);
+    }
+
+    #[test]
+    fn the_languages_heard_are_the_interfaces_and_the_systems_that_whisper_knows() {
+        let system = vec!["ja-JP".to_string(), "en_GB".to_string(), "x-klingon".to_string(), "nb-NO".to_string()];
+        assert_eq!(languages("auto", "en", &system), ["en", "ja", "no"]);
+        assert_eq!(languages("", "ja", &[]), ["ja"]);
+        assert_eq!(languages("en,ja", "fr", &system), ["en", "ja"]);
+        assert_eq!(languages("ja", "en", &system), ["ja"]);
+        // Any language is no list, which flow-listen takes as all it knows.
+        assert!(languages(ANY_LANGUAGE, "en", &system).is_empty());
+        assert!(!listen(&[], Purpose::Turn, "").contains("languages"));
+        assert!(languages("auto", "tlh", &[]).is_empty());
+    }
+
+    #[test]
+    fn a_reply_is_read_without_its_code_addresses_and_paths() {
+        let reply = "## Two projects\n\nTwo have **commits** their remotes don't:\n\n- `notes`, 3 ahead of `origin/main`\n- the site, see [its page](https://example.com/site)\n\n```sh\ngit push\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nThe log is in ~/Library/Logs/flow.log and src/main.rs, and/or https://example.com.\n![a picture](pic.png)";
+        assert_eq!(
+            speakable(reply),
+            "Two projects. Two have commits their remotes don't: 3 ahead of. the site, see its page. The log is in and and/or."
+        );
+        assert_eq!(speakable("```\nonly code\n```"), "");
+        assert_eq!(speakable("1. First\n2) Second!"), "First. Second!");
+        assert_eq!(speakable("設定を変えて\n\n終わりました。"), "設定を変えて。 終わりました。");
+        assert_eq!(speakable("~~~\n```\nnot closed by backticks\n~~~\nSaid."), "Said.");
+        assert_eq!(speakable("C:\\Users\\me\\file.txt is there"), "is there.");
+    }
+
+    #[test]
+    fn japanese_is_told_from_english() {
+        assert!(mostly_japanese("設定を変えてから、flow-listen をもう一度実行してください。"));
+        assert!(!mostly_japanese("Run it again, then say はい."));
+        assert!(!mostly_japanese("Nothing Japanese here."));
+        assert!(!mostly_japanese(""));
+    }
+
+    #[test]
+    fn a_card_takes_yes_or_no_and_nothing_else() {
+        for yes in [
+            "Yes.", "yeah", "OK!", "o.k.", "Okay.", "Go ahead.", "Run it.", "Sure", "はい。", "はい、お願いします。", "実行して", "Yes, please.",
+            // As people say it, a phrase or two of nothing but yes.
+            "Yes, run it.", "Yes run it", "Yeah, go ahead and run it.", "OK, do it now.", "Sure, run the command.", "Sounds good.", "はい、実行して。",
+            "はい実行してください",
+        ] {
+            assert_eq!(answer(yes), Some(true), "{yes}");
+        }
+        for no in ["No.", "Nope", "Cancel.", "Don't.", "Don’t", "いいえ。", "やめて", "キャンセル", "No, don't run it.", "Do not run it.", "Not now."] {
+            assert_eq!(answer(no), Some(false), "{no}");
+        }
+        for neither in [
+            "Yes, and then delete the rest.", "No, run the other one.", "Maybe", "", "...", "Run it in the other folder.", "Yes. No.", "Run it again.",
+            "Please.", "Thank you.",
+            "はい、でも別のフォルダで",
+        ] {
+            assert_eq!(answer(neither), None, "{neither}");
+        }
+    }
+
+    #[test]
+    fn no_question_flow_asks_is_an_answer_to_itself() {
+        // Heard back as it's read, Flow's own question must never answer it.
+        for language in ["en", "ja"] {
+            crate::i18n::set_language(language, &[]);
+            for key in ["run", "own", "server", "may_i", "high", "really", "remind", "left"] {
+                let question = crate::i18n::tf(&format!("voice.ask.{key}"), &[("tool", &"list_files"), ("server", &"files"), ("why", &"it needs admin rights")]);
+                assert_eq!(answer(&question), None, "{language}: {question}");
+                for (_, phrase) in phrases(&question) {
+                    assert_eq!(answer(phrase), None, "{language}: {phrase}");
+                }
+            }
+        }
+        crate::i18n::set_language("en", &[]);
+    }
+
+    #[test]
+    fn high_risk_needs_two_yeses_each_a_turn_of_its_own() {
+        // Two in one turn are one yes.
+        let mut asking = Asking::new(true);
+        assert_eq!(asking.heard(answer("yes, yes")), Next::Again);
+        assert_eq!(asking.heard(Some(true)), Next::Run);
+        let mut asking = Asking::new(true);
+        assert_eq!(asking.heard(answer("hmm")), Next::Remind);
+        assert_eq!(asking.heard(Some(true)), Next::Again);
+        assert_eq!(asking.heard(Some(true)), Next::Run);
+        let mut asking = Asking::new(true);
+        assert_eq!(asking.heard(Some(true)), Next::Again);
+        assert_eq!(asking.heard(Some(false)), Next::Skip);
+        let mut asking = Asking::new(false);
+        assert_eq!(asking.heard(Some(true)), Next::Run);
+    }
+
+    #[test]
+    fn what_isnt_an_answer_is_said_once_then_left_to_the_card() {
+        let mut asking = Asking::new(false);
+        assert_eq!(asking.heard(None), Next::Remind);
+        assert_eq!(asking.heard(None), Next::LeaveToCard);
+        let mut asking = Asking::new(true);
+        assert_eq!(asking.heard(Some(true)), Next::Again);
+        assert_eq!(asking.heard(answer("what?")), Next::Remind);
+        assert_eq!(asking.heard(Some(true)), Next::Run);
+    }
+
+    #[test]
+    fn in_voice_mode_the_microphone_is_open_until_talk_is_turned_off() {
+        let on = Now { ready: true, mode: true, ..Now::default() };
+        assert_eq!(wants(on), Some(Purpose::Turn));
+        assert_eq!(wants(Now { ready: false, ..on }), None);
+        // Whatever's going on: the assistant at work, Flow reading, a card,
+        // words kept, something in front.
+        for state in [
+            Now { busy: true, ..on },
+            Now { speaking: true, ..on },
+            Now { speaking: true, busy: true, ..on },
+            Now { blocked: true, ..on },
+            Now { held: true, ..on },
+            Now { card: true, ..on },
+            Now { card: true, speaking: true, ..on },
+        ] {
+            assert_eq!(wants(state), Some(Purpose::Turn), "{state:?}");
+        }
+        // A card's answer once its question's read, or as it's read where
+        // it may be spoken over.
+        assert_eq!(wants(Now { card: true, card_asked: true, ..on }), Some(Purpose::Answer));
+        assert_eq!(wants(Now { card: true, speaking: true, over: true, ..on }), Some(Purpose::Answer));
+        assert_eq!(wants(Now { dictating: true, ..on }), Some(Purpose::Dictate));
+    }
+
+    #[test]
+    fn dictation_alone_listens_only_while_nothing_else_holds_it() {
+        let dictating = Now { ready: true, dictating: true, ..Now::default() };
+        assert_eq!(wants(dictating), Some(Purpose::Dictate));
+        assert_eq!(wants(Now { dictating: false, ..dictating }), None);
+        for state in [Now { busy: true, ..dictating }, Now { speaking: true, ..dictating }, Now { blocked: true, ..dictating }, Now { ready: false, ..dictating }] {
+            assert_eq!(wants(state), None, "{state:?}");
+        }
+    }
+
+    #[test]
+    fn flows_own_words_heard_back_are_its_echo_and_the_users_are_not() {
+        let piece = "The folder holds three projects. Would you like a British or an American voice?";
+        // A second into the piece, its start can have been read, not its end.
+        let said = just_read(None, piece, Duration::from_secs(1));
+        assert!(echo_of("The folder holds three", &said));
+        assert!(echo_of("The folder", &said));
+        assert!(!echo_of("Wait, open the newest one.", &said));
+        assert!(!echo_of("Stop.", &said));
+        assert!(!echo_of("", &said));
+        // What the user says back shares words with what Flow said, but
+        // isn't a run of what it had only begun to read.
+        let all = just_read(None, piece, Duration::from_secs(30));
+        assert!(!echo_of("A British voice, please.", &all));
+        assert!(!echo_of("American", &said), "not read yet");
+        // The piece before's end may be heard as the next begins.
+        let said = just_read(Some("I looked through your home folder."), piece, Duration::ZERO);
+        assert!(echo_of("your home folder", &said));
+        // Flow's echo taken off the start of what the user said.
+        assert_eq!(without_echo("The folder holds. Open the newest one.", &just_read(None, piece, Duration::from_secs(1))), "Open the newest one.");
+        assert_eq!(without_echo("The folder holds three.", &just_read(None, piece, Duration::from_secs(1))), "");
+        assert_eq!(without_echo("Open it.", &said), "Open it.");
+        // Whisper writes Japanese without spaces, so it's matched by pairs.
+        let japanese = just_read(None, "フォルダには三つのプロジェクトがあります。", Duration::from_secs(1));
+        assert!(echo_of("フォルダには三つ", &japanese));
+        assert!(!echo_of("ちょっと待って、最新のを開いて", &japanese));
+        // A card's question, answered as it's read: the echo off, the yes kept.
+        let question = just_read(None, "The assistant wants to list your files. May I run it?", Duration::from_secs(4));
+        assert_eq!(answer(without_echo("May I run it? Yes.", &question)), Some(true));
+        assert_eq!(without_echo("May I run it?", &question), "");
+    }
+
+    #[test]
+    fn the_assistant_changes_the_voice_each_languages_replies_are_read_in() {
+        let mut config = crate::config::VoiceConfig::default();
+        let said = change_voice("bm_george", None, &mut config).unwrap();
+        assert_eq!(config.english, "bm_george");
+        assert!(said.contains("George, British English, a man") && said.contains("flow-say's own voice"), "{said}");
+        assert!(change_voice("bm_george", None, &mut config).is_err(), "already so");
+        change_voice("JM_KUMO", None, &mut config).unwrap();
+        assert_eq!((config.english.as_str(), config.japanese.as_str()), ("bm_george", "jm_kumo"));
+        // Another language's voice is that language's, and the model's told so.
+        let said = change_voice("zm_yunxi", None, &mut config).unwrap();
+        assert_eq!((config.chinese.as_str(), config.english.as_str()), ("zm_yunxi", "bm_george"));
+        assert!(said.contains("Replies in Chinese"), "{said}");
+        // Any voice reads English in its own sound, led by an English one.
+        let said = change_voice("ff_siwis", Some("en"), &mut config).unwrap();
+        assert_eq!((config.english.as_str(), config.french.as_str()), ("ff_siwis", "ff_siwis"));
+        assert!(said.contains("reads English the way it reads French"), "{said}");
+        assert_eq!(reading_voice(&config, "The folder holds three projects.").as_deref(), Some("ff_siwis"));
+        assert_eq!(reading_voice(&config, "Le dossier contient trois projets, et le plus récent est là.").as_deref(), Some("ff_siwis"));
+        assert!(change_voice("ff_siwis", Some("xx"), &mut config).is_err());
+        assert!(change_voice(OWN_VOICE, Some("ja"), &mut config).is_err(), "flow-say's own is English's");
+        change_voice(OWN_VOICE, None, &mut config).unwrap();
+        assert_eq!(config.english, "");
+        // Only flow-say's own voices, never a name made up.
+        for wrong in ["samantha", "xf_nobody", "", "af_"] {
+            assert!(change_voice(wrong, None, &mut config).is_err(), "{wrong}");
+        }
+        assert_eq!(voice_described("af_heart"), "Heart, American English, a woman");
+        assert_eq!(voice_described("ff_siwis"), "Siwis, French, a woman");
+    }
+
+    #[test]
+    fn a_reply_is_read_in_the_voice_of_the_language_its_written_in() {
+        for (text, code) in [
+            ("The folder holds three projects, and the newest is Flow-Listen.", "en"),
+            ("フォルダには三つのプロジェクトがあります。", "ja"),
+            ("文件夹里有三个项目，最新的是这个。", "zh"),
+            ("Le dossier contient trois projets, et le plus récent est celui-ci.", "fr"),
+            ("La carpeta tiene tres proyectos y el más reciente es este.", "es"),
+            ("La cartella contiene tre progetti, e il più recente è questo.", "it"),
+            ("A pasta tem três projetos, e o mais recente é este. Você quer abrir?", "pt"),
+            ("फ़ोल्डर में तीन प्रोजेक्ट हैं।", "hi"),
+            // A word or two of another language leaves it English.
+            ("Say merci or gracias, and the folder opens.", "en"),
+            ("Run it, then say はい.", "en"),
+            ("", "en"),
+        ] {
+            assert_eq!(reply_language(text), code, "{text}");
+        }
+        let mut config = crate::config::VoiceConfig::default();
+        assert_eq!(reading_voice(&config, "Hello there."), None, "flow-say's own");
+        assert_eq!(reading_voice(&config, "Bonjour, le dossier est là et il est prêt.").as_deref(), Some("ff_siwis"));
+        pick_voice(&mut config, spoken("en"), 4);
+        assert_eq!(config.english, "af_heart");
+        pick_voice(&mut config, spoken("en"), 0);
+        assert_eq!(config.english, "");
+        pick_voice(&mut config, spoken("es"), 1);
+        assert_eq!(config.spanish, "em_alex");
+        // Each row lists every voice, its language's own first.
+        let voices = row_voices(spoken("fr"));
+        assert_eq!((voices[0], voices.len()), ("ff_siwis", SPOKEN.iter().map(|s| s.voices.len()).sum::<usize>()));
+        pick_voice(&mut config, spoken("en"), 1 + ENGLISH_VOICES.len() + JAPANESE_VOICES.len() + 2);
+        assert_eq!(config.english, "zf_xiaoxiao");
+    }
+
+    #[test]
+    fn a_turn_that_only_stops_flow_goes_nowhere() {
+        for stopping in ["Stop.", "stop it!", "Wait, wait.", "OK.", "Thank you.", "ストップ。", "待って"] {
+            assert!(only_stopping(stopping), "{stopping}");
+        }
+        for more in ["Stop, and open the folder.", "wait for the build", "ちょっと待って、最新のを開いて", ""] {
+            assert!(!only_stopping(more), "{more}");
+        }
+    }
+
+    #[test]
+    fn flow_listens_errors_are_said_in_the_users_words_but_a_wrong_ask_is_logged() {
+        for kind in ["microphone-refused", "microphone-silent", "no-microphone", "microphone", "model", "fetch"] {
+            let key = error_words(kind).unwrap();
+            assert!(!crate::i18n::t(key).is_empty() && crate::i18n::t(key) != key, "{key}");
+        }
+        assert_eq!(error_words("asked"), None);
+        assert_eq!(error_words("too-long"), None);
+    }
+
+    #[test]
+    fn only_flowapps_own_copy_is_run() {
+        let root = std::env::temp_dir().join(format!("flow-voice-installed-{}", std::process::id()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let name = format!("flow-listen{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(bin.join(&name), "").unwrap();
+        // In bin/ but not installed: not run.
+        assert_eq!(installed(LISTEN, &root), None);
+        std::fs::write(root.join("installed.json"), r#"{"apps": {"flow-listen": {"version": "0.1.0", "programs": ["flow-listen"]}}}"#).unwrap();
+        assert_eq!(installed(LISTEN, &root), Some(bin.join(&name)));
+        assert_eq!(installed(SAY, &root), None);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_line_too_long_is_passed_over_and_the_next_still_read() {
+        let mut input = vec![b'x'; LINE + 10];
+        input.extend_from_slice(b"\n{\"open\": true}\n\n");
+        let read: Vec<String> = lines(std::io::Cursor::new(input)).collect();
+        assert_eq!(read, ["{\"open\": true}"]);
+    }
+}

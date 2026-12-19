@@ -128,6 +128,22 @@ works on it and reports back. Ask several in one reply to have them work at the 
 several things at once: logs, versions, settings, services. Give each a whole, clear task; it can't ask you or the user \
 anything. A helper that may_change can run commands that change things; otherwise it only looks.";
 
+/// Added to the system prompt while voice mode is on
+/// (`docs/design/voice-mode.md`): Flow hears the user and reads the
+/// replies aloud itself, so the model answers as it would be heard.
+const VOICE_PROMPT: &str = "
+
+Voice mode:
+- The user is speaking and listening, not typing and reading. Their messages are a speech recognizer's (Whisper's) text \
+of what they said, and may be misheard: names, numbers, codes and commands most of all, so when such a word matters, \
+ask, or say back what you understood before acting on it.
+- Flow reads your replies aloud. Answer in a few short sentences of plain speech, with no lists, tables or headings unless \
+the user asks for them. Put any command, code, path or address in a fenced block or a code span: it's shown on screen and \
+not read aloud, so say in words what it does.
+- Don't run flow-say, say or any other program to speak your replies: Flow does that. Flow also asks the user about your \
+tool calls itself, aloud, and hears their yes or no.
+- When the user asks you to change your voice, call change_voice, then say a short line in the new voice.";
+
 /// Added to the system prompt while the assistant's memory is on.
 const MEMORY_PROMPT: &str = "
 
@@ -182,6 +198,9 @@ pub struct AiSettings {
     /// Whether any connected server's resources are on, so the assistant
     /// is offered `mcp_resources` and `mcp_read_resource`.
     pub server_resources: bool,
+    /// Voice mode is on: the user speaks and listens
+    /// (`docs/design/voice-mode.md`), and the system prompt says so.
+    pub voice: bool,
 }
 
 /// One of an MCP server's tools as the model is offered it.
@@ -231,8 +250,8 @@ impl AiSettings {
     /// The tools this agent is offered.
     pub fn toolset(&self) -> tools::Toolset {
         match self.role {
-            Role::Assistant => tools::Toolset { memory: self.memory, own: self.own, helpers: self.helpers, skills: !self.skills.is_empty(), helper: None },
-            Role::Helper { may_change, .. } => tools::Toolset { memory: self.memory, own: false, helpers: false, skills: !self.skills.is_empty(), helper: Some(may_change) },
+            Role::Assistant => tools::Toolset { memory: self.memory, own: self.own, helpers: self.helpers, skills: !self.skills.is_empty(), helper: None, voice: self.voice },
+            Role::Helper { may_change, .. } => tools::Toolset { memory: self.memory, own: false, helpers: false, skills: !self.skills.is_empty(), helper: Some(may_change), voice: false },
         }
     }
 }
@@ -274,6 +293,7 @@ impl AiSettings {
             skills: Vec::new(),
             server_tools: Vec::new(),
             server_resources: false,
+            voice: false,
         }
     }
 }
@@ -572,6 +592,9 @@ impl Worker {
             }
             if !self.settings.server_tools.is_empty() || self.settings.server_resources {
                 system.push_str(SERVERS_PROMPT);
+            }
+            if self.settings.voice {
+                system.push_str(VOICE_PROMPT);
             }
         }
         system.push_str(&skills::prompt_part(&self.settings.instructions, &self.settings.skills));

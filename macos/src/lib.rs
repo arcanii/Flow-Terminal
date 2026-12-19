@@ -232,6 +232,10 @@ impl Platform for MacOs {
         unsafe { libc::geteuid() == 0 }
     }
 
+    fn screen_locked(&self) -> Option<bool> {
+        window::screen_locked()
+    }
+
     /// A LaunchAgent that opens Flow at the next login, which every start
     /// deletes: Flow.app, opened as an app is, where Flow runs from its
     /// bundle, else the binary itself.

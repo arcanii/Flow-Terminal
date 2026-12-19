@@ -53,6 +53,7 @@ mod servers;
 mod sidebar;
 mod tab_names;
 mod tear_out;
+mod voice;
 mod windows;
 use crate::shell::{BashFlavor, ShellProfile};
 use crate::ui::{self, AiPanel, CardStatus, Entry, Hit, HistoryPanel, KeyDialog, Layout, ModelAsk, Preedit, Rect, SettingsView, ToolCard, View};
@@ -928,6 +929,18 @@ pub struct App {
     outside: outside::Outside,
     /// The MCP servers the assistant uses.
     servers: servers::Servers,
+    /// Voice mode, and dictation: flow-listen serving Flow, and what it's
+    /// doing (`voice::Voice`, `docs/design/voice-mode.md`).
+    voice: Option<voice::Voice>,
+    /// The microphones `flow-listen --devices` last listed, for Settings.
+    microphones: Vec<String>,
+    /// Voice mode as a snapshot shows it, made up (`App::show_voice`).
+    voice_shown: Option<ui::VoiceView>,
+    /// The outputs voice mode heard Flow's own reading come back from
+    /// (speakers, not headphones), by `sound::output_name`, and how often,
+    /// since it last came on: on one heard twice, a reply read isn't
+    /// listened over.
+    voice_echoed: Vec<(Option<String>, u8)>,
     /// Where Flow checks for updates itself (Linux): the question whether to
     /// check automatically is up, asked once.
     update_ask: bool,
@@ -1302,6 +1315,10 @@ impl App {
             model_asks: Vec::new(),
             outside: Default::default(),
             servers: Default::default(),
+            voice: None,
+            microphones: Vec::new(),
+            voice_shown: None,
+            voice_echoed: Vec::new(),
             update_ask: false,
             restart_ask: None,
             update_told: None,
@@ -2791,6 +2808,10 @@ impl App {
             Command::ActualSize => self.step_font_size(crate::config::FontConfig::default().size),
             Command::ToggleEfficient => self.set_efficient(!self.efficient()),
             Command::ToggleOnTop => self.set_on_top(!self.on_top()),
+            Command::VoiceMode => self.toggle_voice(),
+            // From the palette: a turn's words. Its key, held, is `dictate`'s
+            // own (`on_key`).
+            Command::Dictate => self.dictate(None),
             Command::Record => self.toggle_recording(),
             Command::SaveTheme => self.ask_theme_name(),
             Command::ToggleAssistant => self.toggle_ai(),
@@ -3426,6 +3447,13 @@ impl App {
             return;
         }
 
+        // Dictation's key listens while it's held, until it's let go.
+        if action == Some(crate::keys::Action::Command(Command::Dictate)) {
+            if !event.repeat {
+                self.dictate(Some(event.physical_key));
+            }
+            return;
+        }
         // Flow's keys, each as it's bound. One that isn't Flow's just now
         // goes on to the panel or the program (`do_bound`).
         if let Some(action) = action {
@@ -3645,6 +3673,15 @@ impl App {
         let measure = self.ai.input_laid.borrow().clone();
         let rows = measure.rows_of(&self.ai.input);
         let width = |c: char| measure.width(c);
+        // Voice: what Flow reads aloud stops first, and the model's
+        // question is Not now; any other key but Enter keeps words heard
+        // there, and typing holds the microphone.
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) if self.voice_escape() => return,
+            Key::Named(NamedKey::Enter) if self.voice_asks_fetch() && self.ai.input.is_empty() => return self.voice_fetch(true),
+            Key::Named(NamedKey::Escape | NamedKey::Enter | NamedKey::Shift | NamedKey::Control | NamedKey::Alt | NamedKey::Super | NamedKey::Tab) => {}
+            _ => self.voice_key_in_input(),
+        }
         let ai = &mut self.ai;
         if mac && self.modifiers.super_key() {
             // ⌘← ⌘→ go to the row's ends, ⌘↑ ⌘↓ the text's, and ⌘⌫
@@ -3678,7 +3715,8 @@ impl App {
                 } else if ai.input.end_selection() {
                 } else if !ai.input.is_empty() {
                     ai.set_input(String::new());
-                } else {
+                } else if !self.voice_escape_last() {
+                    let ai = &mut self.ai;
                     ai.focus = false;
                     ai.selection = None;
                 }
@@ -3892,6 +3930,16 @@ impl App {
             "/settings" => {
                 self.ai.set_input(String::new());
                 self.toggle_settings();
+                return;
+            }
+            "/talk" => {
+                self.ai.set_input(String::new());
+                self.toggle_voice();
+                return;
+            }
+            "/dictate" => {
+                self.ai.set_input(String::new());
+                self.dictate(None);
                 return;
             }
             "/about" => {
@@ -4817,6 +4865,7 @@ impl App {
     /// while it works on its own.
     fn agent_settings(&self) -> AiSettings {
         let mut settings = ai_settings(&self.config);
+        settings.voice = self.voice_on();
         (settings.instructions, settings.skills) = self.assistant_files.clone();
         settings.server_tools = self.server_tools();
         settings.server_resources = !self.resource_servers().is_empty();
@@ -5262,7 +5311,9 @@ impl App {
             // would; listing them is Flow's own list.
             ToolCall::ReadResource { server, .. } => !auto || self.resource_read_asks(server),
             ToolCall::ServerResources { .. } => !auto,
-            ToolCall::ReadSkill { .. } | ToolCall::SetSteps { .. } => false,
+            // The voice replies are read in, changed as the user asked: heard
+            // at once, and asked back as easily.
+            ToolCall::ReadSkill { .. } | ToolCall::SetSteps { .. } | ToolCall::ChangeVoice { .. } => false,
             // Keeping a skill writes a file; over one there, auto mode asks.
             ToolCall::SaveSkill { name, .. } => !auto || self.skills_dir().is_some_and(|d| crate::ai::skills::exists(&d, name)),
             // Reading Flow's settings changes nothing; changing them asks in
@@ -5583,6 +5634,13 @@ impl App {
                 self.finish_job(saved);
             }
             ToolCall::FlowHelp { page } => self.finish_job(flow_help(page.as_deref())),
+            ToolCall::ChangeVoice { voice, reads } => {
+                let changed = crate::voice::change_voice(&voice, reads.as_deref(), &mut self.config.voice);
+                if changed.is_ok() {
+                    self.save_config();
+                }
+                self.finish_job(changed);
+            }
             ToolCall::FlowSettings { what, key, value } => {
                 use base64::Engine as _;
                 let asked = serde_json::json!({ "do": what, "key": key, "value": value });
@@ -5942,6 +6000,8 @@ impl App {
             }
             AiEvent::ToolCalls(calls) => {
                 self.ai.end_thinking();
+                // What it said before the calls is read before their cards.
+                self.voice_read_reply();
                 self.begin_tools(calls);
             }
             AiEvent::Notice(t) => self.ai.entries.push(Entry::Notice(t)),
@@ -5964,6 +6024,7 @@ impl App {
                 }
                 self.ai.busy = false;
                 self.ai.end_thinking();
+                self.voice_read_reply();
                 // A task of several steps, done: it blooms from the panel,
                 // and chimes if you're elsewhere.
                 if self.turn_tools >= 2 && self.turn_ok && self.config.fx.reactions {
@@ -6950,6 +7011,10 @@ impl App {
                 // to there, a double click takes a word and a triple its
                 // line, and a drag selects.
                 if self.ai.input_laid.borrow().area.contains(p) {
+                    // Words heard are kept there, to correct.
+                    if !self.ai.input.is_empty() {
+                        self.voice_key_in_input();
+                    }
                     let at = self.ai.input_laid.borrow().place_at(&self.ai.input, p);
                     match count {
                         2 => self.ai.input.select_word(at),
@@ -7169,6 +7234,10 @@ impl App {
             Hit::ResumeOn => self.carry_on(),
             Hit::ResumeLater => self.leave_for_now(),
             Hit::Attach => self.attach_dialog(),
+            Hit::Talk => self.toggle_voice(),
+            Hit::StopVoice => self.stop_voice(Some("voice.off")),
+            Hit::VoiceFetch => self.voice_fetch(true),
+            Hit::VoiceNotNow => self.voice_fetch(false),
             Hit::ModelPick(i) => self.pick_model(i),
             Hit::AttachRemove(i) => self.remove_attached(i),
             Hit::AttachConfirm(i) => self.confirm_attached(i),
@@ -8327,6 +8396,7 @@ impl App {
             skills: self.skills_view.clone(),
             outside: self.outside.view.clone(),
             servers: self.servers.view.clone(),
+            microphones: self.microphones.clone(),
         };
         settings::entries(config, &self.fonts, self.text_grid(), &self.profiles, self.ai.auto_mode, self.has_key, tally)
     }
@@ -8338,6 +8408,7 @@ impl App {
             self.sidebar_aside();
             self.see_apps();
             self.see_memory();
+            self.ask_microphones();
             self.menu = Some(SettingsMenu::default());
         }
         self.request_redraw();
@@ -9971,6 +10042,44 @@ impl App {
                 }
             }
             SettingId::RecordSize => self.config.record.size = record::SIZES[pick].to_string(),
+            SettingId::VoiceSendAfter => {
+                if let Some(&secs) = crate::voice::SEND_AFTER.get(pick) {
+                    self.config.voice.send_after = secs;
+                }
+            }
+            SettingId::VoiceApprove => self.config.voice.approve = flip(self.config.voice.approve),
+            SettingId::VoiceIdle => {
+                if let Some(&secs) = crate::voice::IDLE.get(pick) {
+                    self.config.voice.idle = secs;
+                }
+            }
+            SettingId::VoiceLanguages => {
+                if let Some(&languages) = crate::voice::LANGUAGES.get(pick) {
+                    self.config.voice.languages = languages.to_string();
+                }
+            }
+            SettingId::VoiceModel => {
+                if let Some(&model) = crate::voice::MODELS.get(pick) {
+                    if self.config.voice.model != model {
+                        self.config.voice.model = model.to_string();
+                        self.restart_listener();
+                    }
+                }
+            }
+            SettingId::VoiceMicrophone => {
+                // The system's default first, then those listed.
+                self.config.voice.microphone = match pick {
+                    0 => String::new(),
+                    i => self.microphones.get(i - 1).cloned().unwrap_or_else(|| self.config.voice.microphone.clone()),
+                };
+            }
+            SettingId::VoiceReadAloud => self.config.voice.read_aloud = flip(self.config.voice.read_aloud),
+            SettingId::VoiceInterrupt => self.config.voice.interrupt = flip(self.config.voice.interrupt),
+            SettingId::VoiceOf(i) => {
+                if let Some(language) = crate::voice::SPOKEN.get(i as usize) {
+                    crate::voice::pick_voice(&mut self.config.voice, language, pick);
+                }
+            }
             SettingId::SoundCues => self.config.sound.cues = flip(self.config.sound.cues),
             SettingId::EffectSounds => self.config.sound.effects = flip(self.config.sound.effects),
             SettingId::ProgramSounds => self.config.sound.programs = flip(self.config.sound.programs),
@@ -12739,6 +12848,7 @@ impl App {
         let sidebar = self.sidebar_view();
         let pill_menu = self.pill_menu_view();
         let tab_drag = self.tab_drag_view();
+        let voice = self.voice_shown.clone().or_else(|| self.voice_view());
         let renderer = self.renderer.as_mut()?;
         renderer.fluid.set_material(fx_style.material());
         renderer.fluid.splats.extend(stirred.splats);
@@ -12851,6 +12961,7 @@ impl App {
             own_left: self.own.as_ref().map(|g| g.minutes_left(Instant::now())),
             elevated: self.platform.elevated(),
             recording: self.recording.as_ref().map(|r| r.started.elapsed()),
+            voice,
             ripple: liquid,
             glow: self.config.fx.glow.clamp(0.0, 2.0),
             settings: self.menu.as_ref().map(|menu| SettingsView { menu, entries: &menu_entries, tabs: &settings_tabs, on: (!menu.new_tabs).then_some(self.active) }),
@@ -12981,6 +13092,7 @@ impl App {
                 self.show_undo(&dir.join("undo.png"));
                 self.show_files(&dir.join("assistant-files.png"), &dir.join("assistant-drop.png"));
                 self.show_input(&dir.join("assistant-input.png"));
+                self.show_voice(&dir.join("voice.png"), &dir.join("voice-approve.png"));
                 // Caps Lock's notice, as a key typed into the pane with it on
                 // brings it.
                 self.caps.typed(Some(true), None, Instant::now());
@@ -13918,6 +14030,7 @@ fn ai_settings(config: &Config) -> AiSettings {
         skills: Vec::new(),
         server_tools: Vec::new(),
         server_resources: false,
+        voice: false,
     }
 }
 
@@ -14427,6 +14540,9 @@ impl App {
         if self.platform.on_top_possible() {
             bar.push(Button::toggle(t("menu.on_top"), self.rect_of(Hit::ToggleOnTop), self.on_top()));
         }
+        if self.voice.is_some() {
+            bar.push(Button::toggle(t("menu.voice_mode"), self.rect_of(Hit::StopVoice), true));
+        }
         bar.push(Button::toggle(t("settings.title"), self.rect_of(Hit::OpenSettings), self.menu.is_some()));
         if let Some(r) = self.rect_of(Hit::UpdatePill) {
             let installed = matches!(self.platform.update_state(), Some(UpdateState::Installed { .. }));
@@ -14454,6 +14570,9 @@ impl App {
                 let file = |i: &usize| self.ai.files.get(*i).map(|f| f.name.clone()).unwrap_or_default();
                 let label = match hit {
                     Hit::Attach => t("attach.button"),
+                    Hit::Talk => t("menu.voice_mode"),
+                    Hit::VoiceFetch => t("voice.fetch"),
+                    Hit::VoiceNotNow => t("voice.not_now"),
                     Hit::AttachRemove(i) => {
                         buttons.push(Button::new(tf("attach.remove", &[("name", &file(i))]), Some(*r)));
                         continue;
@@ -14575,6 +14694,8 @@ impl App {
             settings,
             dialogs,
             toast: self.toast.as_ref().map(|(m, _)| m.clone()),
+            // Without the seconds ticking down, which would be said each time.
+            voice: self.voice_view().map(|voice| if voice.sending.is_some() { t("voice.strip.heard").to_string() } else { voice.strip }),
             caps_lock: self.caps.shown(Instant::now()).then(|| t("terminal.caps_lock").to_string()),
             focus: self.access_focus(),
         }
@@ -15034,6 +15155,12 @@ impl ApplicationHandler<UserEvent> for App {
                     self.raise(id);
                 }
                 self.drop_down_focus(focused);
+                // Dictation's key can't be let go where Flow doesn't hear it.
+                if !focused {
+                    if let Some(key) = self.voice.as_ref().and_then(|v| v.held_key()) {
+                        self.key_released(key);
+                    }
+                }
                 // A window with the keys shows, however it came back: its
                 // icon as a Flow put away goes.
                 if focused {
@@ -15120,6 +15247,9 @@ impl ApplicationHandler<UserEvent> for App {
                     } else {
                         self.request_redraw();
                     }
+                } else {
+                    // Dictation's key, let go.
+                    self.key_released(event.physical_key);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -15264,6 +15394,23 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Hotkey => self.on_hotkey(),
+            // In the window voice hears for, wherever that is.
+            UserEvent::Voice(from, told) => match self.voice_window() {
+                Some(id) if self.in_window(id, |app| app.on_voice(from, told.clone())).is_some() => {}
+                _ => self.on_voice(from, told),
+            },
+            UserEvent::VoiceSaid(n, result) => match self.voice_window() {
+                Some(id) if self.in_window(id, |app| app.voice_said(n, result.clone())).is_some() => {}
+                _ => self.voice_said(n, result),
+            },
+            UserEvent::VoiceDevices(names) => {
+                self.microphones = names;
+                self.each_window(|app| {
+                    if app.menu.is_some() {
+                        app.request_redraw();
+                    }
+                });
+            }
             UserEvent::StartedAgain => {
                 self.come_forward();
                 self.platform.came_forward();
@@ -15342,7 +15489,15 @@ impl ApplicationHandler<UserEvent> for App {
         // A wait looks once a second, drawing a frame for its card's time.
         let wait_due = self.tools.as_ref().filter(|b| b.waiting()).map(|_| now + Duration::from_secs(1));
         let torn = self.tend_tear_wait(el);
-        let mut soon = wait_due.into_iter().chain(self.outside_due(now)).chain(self.flow_tab_due()).chain(drop_due).chain(drive).chain(torn).min();
+        // Voice, in the window it hears for; that window gone, it stops.
+        let voice = match self.voice_window() {
+            Some(id) => self.in_window(id, |app| app.tend_voice(now)).unwrap_or_else(|| {
+                self.stop_voice(None);
+                None
+            }),
+            None => self.tend_voice(now),
+        };
+        let mut soon = wait_due.into_iter().chain(self.outside_due(now)).chain(self.flow_tab_due()).chain(drop_due).chain(drive).chain(torn).chain(voice).min();
         // Then each window's own, Flow waking at the soonest any needs.
         self.each_window(|app| {
             if let Some(due) = app.tend_window(now) {
@@ -16296,7 +16451,10 @@ mod tests {
         // One setting alone given its key, and a closed or unknown one refused.
         let one = answered(program_act(&mine, &asked(json!({ "do": "describe", "key": "fx.style" }))));
         assert_eq!((one["takes"].as_object().unwrap().len(), &one["words"]["fx.style"]), (1, &json!("clouds, water, oil, rain or none")));
-        for key in ["ai.provider", "fx.nothing"] {
+        // Nor voice mode's: a program mustn't turn the microphone on or
+        // approving by voice off.
+        assert!(!takes.keys().any(|k| k.starts_with("voice.")));
+        for key in ["ai.provider", "fx.nothing", concat!("voice", ".approve")] {
             let answer = answered(program_act(&mine, &asked(json!({ "do": "describe", "key": key }))));
             assert!(answer["ok"] == json!(false) && answer["error"].as_str().unwrap().contains(key), "{key}: {answer}");
         }

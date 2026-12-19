@@ -30,14 +30,14 @@ and **CRT**, the font's size among them) say **this tab** and change that
 tab alone, which keeps its look as its own, across quitting and Restart
 too; on **New tabs** they say **new tabs** and change the look the **+**
 and `⌘T` open with, which the tabs whose look you haven't changed follow.
-The others (**General**, **Assistant**, **Terminal**, **Recording**,
+The others (**General**, **Assistant**, **Voice**, **Terminal**, **Recording**,
 **Apps**, **Sound** and **About**) say **all tabs** and are Flow's, wherever Settings is. `⌘+` and
 `⌘-` size the tab in front's text alone, likewise. A CRT preset or a theme
 saved under a name is kept for every tab, and the machines' muted sounds
 are per theme.
 
 The settings come in sections: **General**, **Theme**, **Liquid**, **Glass**,
-**Text and cursor**, **CRT**, **Assistant**, **Terminal**, **Recording**,
+**Text and cursor**, **CRT**, **Assistant**, **Voice** ([voice mode](voice.md)), **Terminal**, **Recording**,
 **Apps**, **Sound** and **About**. Each header is a row the keys reach too: Enter or a click closes
 the section, leaving its header with a count of the settings it hides, and
 opens it again; ← closes it and → opens it. A section stays as you leave it

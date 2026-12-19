@@ -65,6 +65,7 @@ mod tab_sidebar;
 mod text;
 mod ui;
 pub mod version;
+mod voice;
 
 use winit::event_loop::EventLoop;
 

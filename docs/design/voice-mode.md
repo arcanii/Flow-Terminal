@@ -85,14 +85,23 @@ everything that decides without a window (tested alone);
 
 ## A turn
 
-- **Listening** goes on only while nothing else holds it
-  (`voice::next`, below): the assistant isn't at work (`AiPanel::busy`,
-  a tool batch), Flow isn't speaking or has nothing waiting to be read,
-  no card waits, and nothing of Flow's own is in front that voice must
-  never answer (Settings, an outside app's card, an MCP server's
-  question, the key dialog, a model's question, help, the palette, the
-  history's search). Otherwise Flow sends `hold`, and the microphone
-  closes, so the system's own sign tells the truth.
+- **Listening** goes on from Talk until it's turned off (`voice::wants`:
+  asked for by the user on 2026-12-19, "once the talk has been pressed,
+  the mic should always be listening until the user turns off talk"),
+  whatever else is going on: the assistant at work, Flow reading, a card
+  waiting, words kept, Settings or anything else in front. The first
+  version closed it for each, which the user found left them unheard, and
+  which switched Bluetooth headphones' sound at every turn (below). What's
+  heard then goes where it may, decided as it's heard: while the
+  assistant works, into the input, sent once it's done
+  (`voice.strip.listening_working`); while Flow reads, as Speaking over a
+  reply says; while something voice must never answer is in front
+  (Settings, an outside app's card, an MCP server's question, the key
+  dialog, a model's question, help, the palette, the history's search),
+  nowhere. Between turns flow-listen closes the microphone and Flow asks
+  it to listen again at once; a turn, a card's answer and dictation take
+  the same listen in turn (`follow_wants`), never closing it, the purpose
+  changing once the turn being spoken is heard.
 - **The words** come once the user pauses (flow-listen's 0.7 s): they're
   put in the panel's input, and the input is marked as spoken
   (`VoiceMode::heard`, drawn as a 🎙 before the text and a line under the
@@ -102,16 +111,16 @@ everything that decides without a window (tested alone);
 - **Sent** `voice.send_after` (1.5 s; Off waits for Enter) after the last
   words, through `submit_ai` as Enter sends a typed message, so a spoken
   message is kept as a typed one is (the panel's `sent`, the journal's
-  `ask`, `looks_secret` keeping secrets out of both). The microphone
-  closes as it goes and stays closed while the assistant works.
+  `ask`, `looks_secret` keeping secrets out of both).
 - **A key or a click in the input** before then keeps the words there
-  (`VoiceMode::kept`): no send, the microphone held until the input is
-  sent or emptied, so what's being corrected isn't added to.
-- **Typing** in an empty input while voice mode listens holds the
-  microphone the same way.
-- **Nobody speaking** for `voice.idle` (2 minutes) while it listens for a
-  turn ends voice mode. The time counts from when listening began, after
-  the last words, reply or card.
+  (`VoiceMode::kept`): not sent until Enter. Words heard meanwhile are
+  added to them, still kept.
+- **Typing** in an empty input while voice mode listens keeps it the
+  same way.
+- **Nobody speaking** for `voice.idle` while it listens for a turn, the
+  assistant idle and Flow silent, ends voice mode; 0, at first (Off),
+  never. The time counts from when listening began, after the last
+  words, reply or card.
 
 ## Dictation
 
@@ -130,9 +139,10 @@ Words put at the input's caret, never sent, with voice mode on or off.
   microphone closed, for `voice.idle` after the last dictation, so the
   model stays loaded for the next; then it ends, saying nothing. The pill
   says `🎙 dictating`, lit red, while it listens.
-- It never listens while the assistant works, Flow speaks or a card
-  waits (`voice::next`): a key held then does nothing, and `/dictate`
-  says why in a toast.
+- Outside voice mode it never listens while the assistant works, Flow
+  speaks or something voice mustn't answer is in front (`voice::wants`);
+  with it on, nor while Flow speaks: a key held then does nothing, and
+  `/dictate` says why in a toast.
 
 ## The reply read aloud
 
@@ -156,8 +166,138 @@ Words put at the input's caret, never sent, with voice mode on or off.
   voice is on.
 - **After** the reading, Flow listens again. **Esc stops the speech**
   (and what waits to be read), first of anything Esc does in the panel.
-  Interrupting a reply by speaking needs echo cancellation, and is in the
-  backlog.
+
+## Speaking over a reply
+
+Asked for by the user on 2026-12-19, after trying voice mode: speaking
+while a reply's read stops the reading, as Esc does, and what's said is
+the next turn.
+
+- **The microphone stays open** while Flow reads a reply
+  (`voice::Now::over`, from `App::spoken_over_may_stop`): with
+  `voice.interrupt` on (Speak to interrupt, on at first), in voice mode,
+  not for dictation, and while the assistant still works too (the text
+  it wrote before a tool call): the user found on 2026-12-19 that the
+  readings they couldn't speak over were those. A turn heard then waits
+  in the input until the assistant's done (the strip says so,
+  `voice.strip.after_work`), and as it's sent what was left to read
+  goes unread. Once Flow stops reading with the assistant at work, the
+  microphone closes, but never in the middle of a turn being spoken, or
+  one that stopped a reading (`follow_wants` keeps it to its end).
+  A card's question is spoken over too: see Approving by voice.
+- **Speech beginning** (flow-listen's `speech: true`, 250 ms of it) stops
+  flow-say at once (`App::voice_spoken_over`, its `Speaker` dropped) and
+  keeps what was being read and what waited as a `Cut` until the turn's
+  words are heard.
+- **The words heard** then are one of:
+  - **Flow itself**, through the speakers and back in at the microphone:
+    `voice::echo_of` against `voice::just_read`, what Flow can have read
+    by then (the last `BEFORE_WORDS`, 10, of the piece before where it
+    ended under `ECHO_AFTER`, 3 s, since one piece's end can stop the
+    next; and the start of the piece being read, as many words as it can
+    have read since it began, `Voice::began`, generously, at 3.5 words a
+    second, or 8 Chinese or Japanese pairs, half a second more and two
+    words over): three quarters of what was heard, or more, is one run of
+    it word for word (Chinese and Japanese characters compared in pairs,
+    since Whisper writes them without spaces). The first version, three
+    in five of the words heard anywhere in the piece, took a user's
+    answer that shared words with the question Flow was asking for its
+    echo, on AirPods, and stopped listening there; Flow can't echo what
+    it hasn't read yet, nor what the user said in other words.
+    `voice::without_echo` takes the echo off the turn's start by phrase,
+    so what the user went on to say is kept. Where nothing's left, the
+    reading goes on from the piece it stopped in (`App::read_on`), and
+    the output it was read on (`sound::output_name`, CoreAudio's and
+    WASAPI's default output's name; none on Linux) has a strike in
+    `App::voice_echoed`. At `ECHO_STRIKES`, two, nothing read there is
+    listened over again until voice mode next comes on (which clears
+    them), and a toast says so, naming it, that headphones let speaking
+    stop it, and that turning voice mode off and on tries again.
+    Headphones plugged in are another output, listened over again. The
+    first two replies read on speakers so stop a second or two before
+    they read on.
+  - **Only stopping it** (`voice::only_stopping`: the whole turn "stop",
+    "wait", "OK", "thank you", "ストップ", "待って" and the like): the
+    reading stays stopped, and nothing goes to the assistant.
+  - **Nothing** (a cough, a door, Whisper's dots): the reading goes on.
+  - **Anything else:** a turn, into the input and sent as any is.
+- **Just after a reading ends**, a turn heard within `ECHO_AFTER` has the
+  last piece read's end (`Voice::last_read`) taken off its start the same
+  way; where nothing's left, it's dropped and its output has a strike,
+  so the end of a reply on the speakers is never sent as the user's
+  message.
+- **Where speaking can't stop it** (Speak to interrupt off, an output
+  with `ECHO_STRIKES`, a high-risk card's question), the microphone's
+  still open, and a turn begun as Flow reads goes nowhere
+  (`Voice::deaf`): it may be Flow's own voice, and the user wasn't
+  heard over it.
+- **Esc** still stops it.
+- **Why not echo cancellation:** flow-say plays through an output of its
+  own, which flow-listen never hears from, so there's nothing to cancel
+  it against. flow-listen playing Flow's speech itself and cancelling it
+  from the microphone (speexdsp's or WebRTC's AEC, or the Mac's voice
+  processing) is flow-listen's to build (below); then speakers echo no
+  more, and the echo check above never fires.
+
+## Changing the voice
+
+Asked for by the user on 2026-12-19: "can you change your voice?" said
+to the assistant changes the voice it's read in.
+
+- **`change_voice`** (`ToolCall::ChangeVoice`), offered only while voice
+  mode is on (`Toolset::voice`, from `AiSettings::voice`), never to a
+  helper. Its one argument is a voice from an `enum` of flow-say's own,
+  every one `flow-say -v '?'` lists (`voice::SPOKEN`, by language:
+  English's 28, American and British, women's and men's; Japanese's 5;
+  Chinese's 8; French's 1; Spanish's 3; Italian's 2; Brazilian
+  Portuguese's 3; Hindi's 4), or `default`, flow-say's own English voice
+  (the one it keeps for the person, `flow-say --person`, else Heart).
+  The description lists each as it sounds, by language
+  (`voice::voice_described`: "bm_george (George, British English, a
+  man)"), so the model can choose what was asked for ("a man's voice",
+  "a British one") or one unlike the voice now.
+- **A Kokoro voice speaks its own language alone** (a French voice reads
+  English text as French), so each language has a voice of its own
+  (`voice.english`, `japanese`, `chinese`, `french`, `spanish`,
+  `italian`, `portuguese`, `hindi`), and a reply is read in the voice of
+  the language it's mostly written in (`voice::reply_language`: kana for
+  Japanese, Chinese characters without them for Chinese, Devanagari for
+  Hindi; among Latin letters the little words each language uses most
+  and its accents, English unless another is clearly ahead, so a word or
+  two of French in an English reply leaves it English;
+  `voice::reading_voice`). The user asked on 2026-12-19 why the French
+  and Chinese voices weren't there.
+- **Any voice for any language** (asked for the same day: "allowing any
+  voice to speak English, for example Siwis"): each language's row lists
+  every voice, its own first (`voice::row_voices`, another's shown with
+  its language, `settings.voice_lent`), and `change_voice` takes
+  `reads`, the language it's set for (its own, left out). flow-say is
+  handed the reply as it is, in that voice, which reads it the way it
+  reads its own language (espeak-ng's for French reads English words as
+  French would, and digits as French numbers): the user tried Siwis so
+  and chose it, "not perfect English, but just as the model would speak
+  an English input". The other way was tried too and left: a blend led
+  by an English voice at a share of 0.001 (`af_heart:0.001+ff_siwis`;
+  flow-say's blend speaks its first voice's language) reads proper
+  English in Siwis's sound, Whisper hearing it back word for word.
+- **What it does** (`voice::change_voice`): the voice becomes the
+  voice of `reads`, or of its own language (English's empty for
+  `default`, which is English's alone); saved at once, and the next piece
+  in that language read takes it. The model is told that a voice set for
+  another language reads it with its accent, which the user may want, so
+  "a French voice" while it's answering in English is Siwis reading
+  English (`reads: en`), and replies in French only where the user asks
+  for them. It answers the model in
+  English with the voice before and after, or why not (already so, not a
+  voice of flow-say's). It needs no approval, in either mode, as
+  `set_steps` doesn't: it changes only what the user hears, at their
+  word, and they can ask it back. `parse_call` refuses any name not in
+  the list, so a voice Flow doesn't know never reaches flow-say.
+- **`VOICE_PROMPT`** tells the model to call it when asked, then say a
+  short line, which is read in the new voice.
+- **Settings' rows** show and change the same: a row for each language
+  (`SettingId::VoiceOf`, its place in `SPOKEN`; English's first choice
+  flow-say's own).
 
 ## What the assistant is told
 
@@ -185,12 +325,33 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
   I work on this on my own?"; anything else, the card's title, then "May
   I?". The model's words come first and Flow's last, so nothing it writes
   can stand in for the question.
-- **The answer** is the whole turn and nothing else (`voice::answer`),
-  matched in English and Japanese whatever the interface's language, case
-  and punctuation aside: yes, yeah, yep, sure, okay, ok, go ahead, run
-  it, do it, はい, ええ, うん, お願いします, どうぞ, 実行して; no, nope, skip,
-  stop, cancel, don't, いいえ, いや, やめて, キャンセル. "Yes, and then
-  delete the rest" is no answer.
+- **The answer** is the whole turn (`voice::answer`), matched in English
+  and Japanese whatever the interface's language, a phrase at a time as
+  Whisper's punctuation parts them, case aside. A phrase is a whole yes
+  or no (yes, yeah, yep, sure, okay, go ahead, run it, do it, sounds
+  good, はい, お願いします, どうぞ, 実行して, 実行してください; no, nope,
+  skip, stop, cancel, don't, not now, いいえ, いや, やめて, キャンセル), or
+  English words that are all yes words, no words and the few that go
+  with them (`YES_WORDS`, `NO_WORDS`, `ANSWER_WORDS`: "Yes, go ahead and
+  run it please"), a no word making it a no, since skipping does no
+  harm; or Japanese of nothing but those phrases ("はい実行して"). A
+  phrase of only "please" or "thanks" goes with the rest. Every phrase
+  must answer, and the same: "Yes, and then delete the rest", "Run it in
+  the other folder", "Run it again" and "Yes. No." are no answer. The
+  first version took the whole turn as one of a list, so "Yes, run it"
+  wasn't an answer, and Flow asked again: the user found it lagged.
+- **Answered as it's asked:** where the card isn't high risk and Speak
+  to interrupt is on, the microphone is open for the answer while the
+  question's read (`wants` with `over` and a card), so a yes said as soon
+  as the user knows isn't cut off by the microphone opening after
+  flow-say ends, which the user found slow. Speech stops the question
+  (`voice_spoken_over`), the answer counting from then (`Ask::read`), and
+  the question's echo is taken off what's heard (`Ask::spoken_over`,
+  `without_echo`): where nothing's left, the question's read again and,
+  on that output, heard only once it's read from then on (one strike
+  ends it for questions). No question's own words are an answer
+  (`voice::tests`). A high-risk card's yes still counts only after its
+  question's read in full.
 - **High risk is asked twice** (`voice::Asking`): a command rated high
   (the card's rating, `command_risk_in` with the model's), a plan to work
   on its own, and anything asked while it works on its own (`own_asks`).
@@ -204,8 +365,8 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
 - **A no** skips, as Skip does (`Approval::Skip(None)`).
 - **Anything else, or nothing for 20 s** (`voice::ANSWER_WAIT`), and Flow
   says once "Please say yes or no, or use the card"; the second time it
-  says "I'll leave it to the card" and holds the microphone until the
-  card is answered. Keys and clicks work all the while, and answering
+  says "I'll leave it to the card", and what's heard is a turn again,
+  the card left to the keys. Keys and clicks work all the while, and answering
   them stops what Flow is saying.
 - **The card says so:** its result reads "Approved by voice", or
   "Approved by voice, twice" for high risk (`card.voice_yes`,
@@ -213,8 +374,8 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
 - **Never by voice:** an MCP server's form or link (`server_ask`'s
   `AskCard`), an outside app's card (`McpAsk`: another app's request,
   not this conversation), a password a command waits for, the model
-  file's question, and Settings: voice holds the microphone while any of
-  them is in front.
+  file's question, and Settings: what's heard while any of them is in
+  front goes nowhere.
 
 ## When it stops on its own
 
@@ -229,7 +390,8 @@ Each says so in a toast, and the pill goes.
   (`WTSQuerySessionInformation`'s lock flag) and Linux's (logind's
   `LockedHint`) are written when Flow is next built on those systems; until
   then the default says it doesn't know, and the other stops still hold.
-- **2 minutes with nobody speaking** (`voice.idle`).
+- **Nobody speaking for `voice.idle`**, where it's set (Off, never, at
+  first).
 - **The microphone's errors:** `microphone-refused`, `microphone-silent`,
   `no-microphone`, `microphone` (it stopped), each in the user's words.
   `microphone-silent` on the Mac says Flow may have been refused the
@@ -238,16 +400,43 @@ Each says so in a toast, and the pill goes.
   not an error); on Windows it names "Let desktop apps access your
   microphone" and a muted or virtual microphone. `model` and `fetch`
   errors say the model couldn't load or be fetched; `asked` goes to the
-  log alone.
+  log alone. But `microphone-silent` from a microphone that has worked
+  since flow-listen started (`Voice::sounded`: speech or words heard) is a
+  hiccup: Flow listens again after `SILENCE_PAUSE`, a second, and ends
+  voice mode only at the `SILENCES`th in a row, three. Bluetooth
+  headphones give exact silence for a moment as they switch to a
+  headset's sound, which ended voice mode twice on AirPods on
+  2026-12-19, a reply in French being read each time.
 - **flow-listen ending** by itself (it crashed) ends voice mode, saying
   so.
+
+## Bluetooth headphones
+
+AirPods and other Bluetooth headphones, both the microphone and the
+output, switch to a headset's sound as their microphone opens, and back
+as it closes, cutting what's playing for a moment: the start of a reply
+was cut while speaking over replies opened the microphone as the reading
+began (found 2026-12-19). So a piece isn't read until the microphone is
+as it'll be while it's read (`App::voice_now(true)`, the same
+`voice::wants` follow_wants goes by) and has been so for `MIC_SETTLE`,
+600 ms (`Voice::mic_since`, from flow-listen's `open` and `closed`), or
+`MIC_WAIT`, 2.5 s, has passed (`speak_next`, `Voice::mic_wait`). A reply
+being read stays listened over though a card comes meanwhile (its
+question waits, kept by a reading spoken over), and a listen goes from a
+turn to a card's answer and back without closing (`follow_wants`), so
+the microphone is never closed or opened in the middle of a reading. A
+reading begins up to a second or so later for it, where the microphone
+wasn't open already. The manual suggests the computer's own microphone
+with Bluetooth headphones, which keeps their full sound throughout.
 
 ## The voice strip
 
 A line above the input while voice mode is on (`ui::draw_voice`), what
 it's doing in words and a meter: "Listening…" with the level as a bar;
 "Hearing…" while the turn is turned into text; "Sending in 1.5 s, a key
-keeps it"; "Kept: Enter sends it"; "Speaking…"; Flow's question while it
+keeps it"; "Kept: Enter sends it"; "Speaking… Esc stops it." (or
+"Speaking… Speak, or press Esc, to stop it." while speaking over it
+stops it); Flow's question while it
 asks one ("Are you really sure? Say yes or no."), so it's seen as well as
 heard; the model's question and its progress. Readers get it as a polite
 live region.
@@ -261,11 +450,14 @@ under `[voice]` (`config::VoiceConfig`):
 | --- | --- | --- |
 | Send after | `voice.send_after` | Off (Enter), 1, 1.5, 2, 3 s; 1.5 at first |
 | Approve by voice | `voice.approve` | on |
-| Stop after | `voice.idle` | 1, 2, 5, 10 min; 2 at first |
+| Stop after | `voice.idle` | Off (never), 1, 2, 5, 10 min; Off at first |
 | Languages heard | `voice.languages` | Automatic (the interface's and the system's that Whisper knows, from `Platform::languages`), English, Japanese, English and Japanese |
 | Model | `voice.model` | Whisper large-v3-turbo (574 MB), Whisper small (264 MB) |
 | Microphone | `voice.microphone` | the system's default, then each `flow-listen --devices` lists, read as Settings opens on a `flow-voice-devices` thread |
 | Read replies aloud | `voice.read_aloud` | on |
+| Speak to interrupt | `voice.interrupt` | on |
+| English voice | `voice.english` | flow-say's own (empty, at first), then its 28 English voices |
+| Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, … | every voice, the language's own first |
 | Japanese voice | `voice.japanese` | jf_alpha, jf_gongitsune, jf_nezumi, jf_tebukuro, jm_kumo |
 
 Voice mode's key and dictation's are in Keys. `flow-settings` sees none of it
@@ -292,8 +484,10 @@ Made up, hearing and saying nothing (`App::show_voice`):
 
 For `docs/design/untrusted-output.md`: a voice in the room (a video, a
 call) is taken as the user's. What's heard shows before it goes, cards
-are read aloud before a yes counts, and high risk needs two. Headphones
-keep flow-say's voice and others out of the microphone. Nothing heard is
+are read aloud before a yes counts, and high risk needs two. Speaking
+over a reply only stops its reading, and what's said is a turn like any
+other, shown before it goes; a card's question is never listened over.
+Headphones keep flow-say's voice and others out of the microphone. Nothing heard is
 kept but the message it becomes; flow-listen keeps what it hears in
 memory alone.
 
@@ -301,17 +495,22 @@ memory alone.
 
 - `voice.rs`: the lines both ways; what's read of a reply's markdown;
   Japanese told from English; the answers matched; the double yes, the
-  reminder and leaving it to the card; what `next` does in each state;
+  reminder and leaving it to the card; what `next` does in each state,
+  a reply being read listened over only where it may be; Flow's own
+  words heard back told from the user's, and a turn that only stops it;
   the languages from the interface's and the system's.
 - `settings.rs`: the section's rows and keys; `flow-settings` refused
   `voice`.
 - `access.rs`: the pill as a toggle.
 - By hand on the Mac, the user speaking: a turn sent, one kept, a reply
   read, a card approved, a high-risk one twice, a no, dictation by
-  `/dictate` and by a key held, each stop.
+  `/dictate` and by a key held, each stop, a reply spoken over with
+  headphones and on the speakers.
 
 ## Left for later
 
 - Windows' and Linux's screen lock, as above.
-- From flow-listen's backlog: interrupting a reply by speaking, words
-  shown while speaking, replies read as they come.
+- From flow-listen's backlog: echo cancellation, so a reply read on the
+  speakers can be spoken over too (flow-listen playing Flow's speech and
+  cancelling it from the microphone); words shown while speaking; replies
+  read as they come.

@@ -154,6 +154,23 @@ Notable settings:
     `balanced`), `record.size` (`points`, `pixels`; default `points`) and
     `record.countdown` (seconds before it starts: 0, 3, 5 or 10; default
     3): how [a recording of the terminal](terminal.md#recording-the-terminal) is kept
+  - `[voice]`, [voice mode](voice.md): `voice.send_after` (seconds after
+    you stop speaking that your words are sent: 1, 1.5, 2 or 3, or 0 to
+    wait for Enter; default 1.5), `voice.approve` (default true: a spoken
+    yes or no answers a card), `voice.idle` (seconds with nobody speaking
+    before it stops: 0, never, 60, 120, 300 or 600; default 0), `voice.languages`
+    (`auto`, `en`, `ja`, `en,ja`, `any`; default `auto`), `voice.model`
+    (`large-v3-turbo`, `small`; default `large-v3-turbo`),
+    `voice.microphone` (a name `flow-listen --devices` lists; default
+    empty, the system's), `voice.read_aloud` (default true),
+    `voice.interrupt` (speaking while a reply's read stops it; default
+    true), `voice.english` (the voice English replies are read in, one of
+    flow-say's English voices; default empty, flow-say's own),
+    `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`,
+    `voice.portuguese`, `voice.hindi` (each language's voice; defaults
+    `zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`,
+    `hf_alpha`) and `voice.japanese` (a Kokoro voice; default `jf_alpha`). Programs can't
+    change these through `flow-settings`
   - `apps.check_at_start` (default false) and `apps.check` (`off`,
     `daily`, `weekly`; default `off`): when Flow reads flowapp's catalog to
     say an app has a newer version ([Apps: flowapp](flowapp.md)). The

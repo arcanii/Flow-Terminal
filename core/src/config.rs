@@ -30,6 +30,9 @@ pub struct Config {
     /// Outside apps using Flow through `flow-mcp` (Settings' Outside apps,
     /// `mcp`).
     pub mcp: McpConfig,
+    /// Voice mode: talking with the assistant through flow-listen and
+    /// flow-say (Settings' Voice, `voice.rs`).
+    pub voice: VoiceConfig,
     /// Themes saved under a name; none, and the section isn't written.
     #[serde(skip_serializing_if = "ThemesConfig::is_empty")]
     pub themes: ThemesConfig,
@@ -86,6 +89,73 @@ pub struct RecordConfig {
 impl Default for RecordConfig {
     fn default() -> Self {
         Self { quality: "balanced".into(), size: "points".into(), countdown: 3 }
+    }
+}
+
+/// Voice mode (Settings' Voice, `docs/design/voice-mode.md`), which
+/// programs in a tab can't change: none of it is open to `flow-settings`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    /// Seconds after the last words heard that they're sent; 0 waits for
+    /// Enter (`voice::SEND_AFTER`).
+    pub send_after: f32,
+    /// A spoken yes or no answers a card waiting for the user.
+    pub approve: bool,
+    /// Seconds with nobody speaking before voice mode stops
+    /// (`voice::IDLE`); 0, at first, never: it listens until Talk's turned
+    /// off.
+    pub idle: u64,
+    /// The languages heard: "auto" (the interface's and the system's), or
+    /// Whisper's codes parted by commas (`voice::LANGUAGES`).
+    pub languages: String,
+    /// Whisper's model: "large-v3-turbo" or "small" (`voice::MODELS`).
+    pub model: String,
+    /// The microphone, by the name `flow-listen --devices` gives it; empty,
+    /// the system's default.
+    pub microphone: String,
+    /// The assistant's replies read aloud by flow-say.
+    pub read_aloud: bool,
+    /// Speaking while a reply's read stops the reading, the microphone
+    /// open meanwhile (an output Flow hears itself through left out).
+    pub interrupt: bool,
+    /// The Kokoro voice a reply mostly in Japanese is read in
+    /// (`voice::JAPANESE_VOICES`).
+    pub japanese: String,
+    /// The voice a reply in English is read in, and any whose language
+    /// flow-say has no voice for (`voice::ENGLISH_VOICES`); empty,
+    /// flow-say's own (the person's, else Heart).
+    pub english: String,
+    /// The voices replies in Chinese, French, Spanish, Italian, Portuguese
+    /// and Hindi are read in (`voice::SPOKEN`), each its own language's.
+    pub chinese: String,
+    pub french: String,
+    pub spanish: String,
+    pub italian: String,
+    pub portuguese: String,
+    pub hindi: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            send_after: 1.5,
+            approve: true,
+            idle: 0,
+            languages: "auto".into(),
+            model: "large-v3-turbo".into(),
+            microphone: String::new(),
+            read_aloud: true,
+            interrupt: true,
+            japanese: "jf_alpha".into(),
+            english: String::new(),
+            chinese: "zf_xiaoxiao".into(),
+            french: "ff_siwis".into(),
+            spanish: "ef_dora".into(),
+            italian: "if_sara".into(),
+            portuguese: "pf_dora".into(),
+            hindi: "hf_alpha".into(),
+        }
     }
 }
 
@@ -910,6 +980,7 @@ impl Default for Config {
             apps: AppsConfig::default(),
             record: RecordConfig::default(),
             mcp: McpConfig::default(),
+            voice: VoiceConfig::default(),
             themes: ThemesConfig::default(),
             keys: Default::default(),
         }

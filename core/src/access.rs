@@ -50,6 +50,9 @@ pub struct AccessView {
     /// What's open over the rest, the topmost last.
     pub dialogs: Vec<Dialog>,
     pub toast: Option<String>,
+    /// What voice mode is doing, as its strip over the panel's input says
+    /// (`docs/design/voice-mode.md`): said as it changes.
+    pub voice: Option<String>,
     /// Caps Lock's notice, while it shows: said at once, as it comes.
     pub caps_lock: Option<String>,
     /// What has the keys.
@@ -420,6 +423,8 @@ enum Part {
     ListItem,
     DialogButton,
     Toast,
+    /// Voice mode's strip.
+    Voice,
     CapsLock,
 }
 
@@ -703,6 +708,12 @@ pub fn tree(v: &AccessView) -> (TreeUpdate, Targets) {
         node.set_label(spoken(toast));
         node.set_live(Live::Polite);
         children.push(b.push(id(Part::Toast, 0, 0), node));
+    }
+    if let Some(voice) = v.voice.as_ref().filter(|t| !t.is_empty()) {
+        let mut node = Node::new(Role::Status);
+        node.set_label(spoken(voice));
+        node.set_live(Live::Polite);
+        children.push(b.push(id(Part::Voice, 0, 0), node));
     }
     if let Some(caps) = &v.caps_lock {
         // Assertive, unlike a toast: it warns of what's being typed.
@@ -1155,6 +1166,19 @@ mod tests {
         // The symbol beside a button's words isn't read.
         let ask = node(&got, id(Part::BarButton, 1, 1));
         assert_eq!((ask.label().as_deref(), ask.toggled()), (Some("Ask"), Some(Toggled::False)));
+    }
+
+    #[test]
+    fn voice_modes_strip_is_a_polite_live_region_and_its_pill_a_toggle() {
+        let bar = vec![Button::toggle("Voice mode", rect(600.0, 0.0, 60.0, 40.0), true)];
+        let (update, _) = tree_of(AccessView { voice: Some("Listening…".into()), bar, ..view() });
+        let got = read(update);
+        let voice = node(&got, id(Part::Voice, 0, 0));
+        assert_eq!((voice.role(), voice.live(), voice.label().as_deref()), (Role::Status, Live::Polite, Some("Listening…")));
+        let pill = node(&got, id(Part::BarButton, 1, 0));
+        assert_eq!((pill.label().as_deref(), pill.toggled()), (Some("Voice mode"), Some(Toggled::True)));
+        let (update, _) = tree_of(AccessView { voice: None, ..view() });
+        assert!(read(update).state().node_by_tree_local_id(id(Part::Voice, 0, 0), TreeId::ROOT).is_none());
     }
 
     #[test]

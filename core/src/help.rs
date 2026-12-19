@@ -29,6 +29,9 @@ pub enum Page {
     /// The command palette.
     Palette,
     Assistant,
+    /// Voice mode: talking with the assistant, approving by voice and
+    /// dictation (no screen of its own: reached from the assistant's page).
+    Voice,
     Settings,
     /// A color row's picker, over Settings.
     Picker,
@@ -98,13 +101,14 @@ pub struct Front {
 
 impl Page {
     /// Every page, in the order the Mac's Help menu lists them.
-    pub const ALL: [Page; 20] = [
+    pub const ALL: [Page; 21] = [
         Page::Flow,
         Page::Keys,
         Page::History,
         Page::Find,
         Page::Palette,
         Page::Assistant,
+        Page::Voice,
         Page::Settings,
         Page::Picker,
         Page::Gallery,
@@ -171,6 +175,7 @@ impl Page {
             Page::Find => "find",
             Page::Palette => "palette",
             Page::Assistant => "assistant",
+            Page::Voice => "voice",
             Page::Settings => "settings",
             Page::Picker => "picker",
             Page::Gallery => "gallery",
@@ -217,6 +222,7 @@ impl Page {
             Page::Find => "help.find.title",
             Page::Palette => "help.palette.title",
             Page::Assistant => "help.assistant.title",
+            Page::Voice => "help.voice.title",
             Page::Settings => "help.settings.title",
             Page::Picker => "help.picker.title",
             Page::Gallery => "help.gallery.title",
@@ -244,6 +250,7 @@ impl Page {
             Page::Find => "help.find.body",
             Page::Palette => "help.palette.body",
             Page::Assistant => "help.assistant.body",
+            Page::Voice => "help.voice.body",
             Page::Settings => "help.settings.body",
             Page::Picker => "help.picker.body",
             Page::Gallery => "help.gallery.body",
@@ -319,7 +326,9 @@ fn keys_page() -> String {
 
 /// The keys the pages name (`{history}`) that are Flow's keys, and their
 /// names in `keys::TABLE`: shown as they're bound.
-const BOUND: [(&str, &str); 29] = [
+const BOUND: [(&str, &str); 31] = [
+    ("voice_mode", "voice_mode"),
+    ("dictate", "dictate"),
     ("help", "help"),
     ("history", "search_history"),
     ("find", "find"),

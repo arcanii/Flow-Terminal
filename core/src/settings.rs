@@ -164,6 +164,21 @@ pub enum SettingId {
     RecordSize,
     /// The seconds counted down before it starts (`record.countdown`).
     RecordCountdown,
+    /// Voice mode's (`config::VoiceConfig`): how long heard words wait to be
+    /// sent, whether a spoken yes answers a card, how long nobody speaks
+    /// before it stops, the languages heard, Whisper's model, the
+    /// microphone, replies read aloud, and the Japanese voice.
+    VoiceSendAfter,
+    VoiceApprove,
+    VoiceIdle,
+    VoiceLanguages,
+    VoiceModel,
+    VoiceMicrophone,
+    VoiceReadAloud,
+    VoiceInterrupt,
+    /// The voice replies in a language are read in: its place in
+    /// `voice::SPOKEN`.
+    VoiceOf(u8),
     History,
     HistoryKept,
     Sound,
@@ -294,6 +309,9 @@ pub enum Section {
     Text,
     Crt,
     Assistant,
+    /// Voice mode: the assistant heard and read aloud
+    /// (`docs/design/voice-mode.md`).
+    Voice,
     /// The assistant's skills: the user's own and each installed
     /// package's, each with a switch (`ai::skills`).
     Skills,
@@ -318,7 +336,7 @@ pub enum Section {
 
 impl Section {
     /// Every section, in Settings' order.
-    pub const ALL: [Section; 17] = [
+    pub const ALL: [Section; 18] = [
         Section::General,
         Section::Theme,
         Section::ThemeDetails,
@@ -327,6 +345,7 @@ impl Section {
         Section::Text,
         Section::Crt,
         Section::Assistant,
+        Section::Voice,
         Section::Skills,
         Section::OutsideApps,
         Section::McpServers,
@@ -349,6 +368,7 @@ impl Section {
             Section::Text => "text",
             Section::Crt => "crt",
             Section::Assistant => "assistant",
+            Section::Voice => "voice",
             Section::Skills => "skills",
             Section::OutsideApps => "outside_apps",
             Section::McpServers => "mcp_servers",
@@ -1720,6 +1740,9 @@ pub struct Tally {
     pub outside: std::rc::Rc<OutsideView>,
     /// The assistant's MCP servers, how each stands and its tools.
     pub servers: std::rc::Rc<ServersView>,
+    /// The microphones `flow-listen --devices` listed, for Voice's
+    /// Microphone row.
+    pub microphones: Vec<String>,
 }
 
 /// Settings' MCP servers: each server in `mcp-servers.json`, how it stands
@@ -1978,7 +2001,7 @@ impl SkillsView {
 /// The menu's rows for the current config. `grid` is what the window
 /// holds at the text size in use, where it's known.
 pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profiles: &[ShellProfile], auto_mode: bool, has_key: bool, tally: Tally) -> Vec<Entry> {
-    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers } = tally;
+    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers, microphones } = tally;
     let fx = &cfg.fx;
     let shell_index = profiles.iter().position(|p| p.id == cfg.shell.default).unwrap_or(0);
     let clouds = fx.style == "clouds" || !STYLES.contains(&fx.style.as_str());
@@ -2203,6 +2226,7 @@ pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profil
         (Section::Text, text),
         (Section::Crt, crt_rows(cfg)),
         (Section::Assistant, assistant_rows(cfg, auto_mode, has_key, usage, since, memory_kept, instruction_lines)),
+        (Section::Voice, voice_rows(cfg, &microphones)),
         (Section::Skills, skills_rows(cfg, &skills)),
         (Section::OutsideApps, outside_rows(cfg, &outside)),
         (Section::McpServers, servers_rows(cfg, &servers)),
@@ -2333,6 +2357,17 @@ pub fn config_key(id: SettingId) -> Option<String> {
         RecordQuality => "record.quality",
         RecordSize => "record.size",
         RecordCountdown => "record.countdown",
+        // Put together, so the words' test doesn't take them for `voice.*`'s
+        // words.
+        VoiceSendAfter => concat!("voice", ".send_after"),
+        VoiceApprove => concat!("voice", ".approve"),
+        VoiceIdle => concat!("voice", ".idle"),
+        VoiceLanguages => concat!("voice", ".languages"),
+        VoiceModel => concat!("voice", ".model"),
+        VoiceMicrophone => concat!("voice", ".microphone"),
+        VoiceReadAloud => concat!("voice", ".read_aloud"),
+        VoiceInterrupt => concat!("voice", ".interrupt"),
+        VoiceOf(i) => return crate::voice::SPOKEN.get(i as usize).map(|s| format!("voice.{}", s.key)),
         // Put together, so the words' test doesn't take it for one of
         // `history.*`'s words.
         History => concat!("history", ".enabled"),
@@ -2867,6 +2902,72 @@ fn crt_rows(cfg: &Config) -> Vec<Entry> {
 }
 
 /// The Assistant section: who answers, how, and with which key.
+/// Voice's rows (`config::VoiceConfig`), the microphone's choices being
+/// those `flow-listen --devices` listed, after the system's default.
+fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
+    let voice = &cfg.voice;
+    let send_after = {
+        let label = |secs: f32| if secs <= 0.0 { words("voice_send_after", "enter").to_string() } else { format!("{secs} s") };
+        let index = crate::voice::SEND_AFTER.iter().position(|&a| (a - voice.send_after).abs() < 0.05);
+        let mut options: Vec<String> = crate::voice::SEND_AFTER.iter().map(|&a| label(a)).collect();
+        if index.is_none() {
+            options.push(label(voice.send_after));
+        }
+        Control::Choice { index: index.unwrap_or(options.len() - 1), options: options.into() }
+    };
+    let idle = {
+        let (options, index) = seconds_options(&crate::voice::IDLE.map(|s| s as u32), voice.idle as u32);
+        Control::Choice { options: options.into(), index }
+    };
+    let languages = {
+        let names = ["auto", "en", "ja", "both", "any"];
+        let index = crate::voice::LANGUAGES.iter().position(|l| *l == voice.languages.replace(' ', "")).unwrap_or(0);
+        Control::Choice { options: names.iter().map(|n| words("voice_languages", n).to_string()).collect(), index }
+    };
+    let microphone = {
+        let mut options = vec![words("voice_microphone", "default").to_string()];
+        options.extend(microphones.iter().cloned());
+        // One chosen before that isn't listed now (unplugged, or not read
+        // yet) stays chosen.
+        if !voice.microphone.is_empty() && !microphones.contains(&voice.microphone) {
+            options.push(voice.microphone.clone());
+        }
+        let index = if voice.microphone.is_empty() { 0 } else { options.iter().skip(1).position(|m| *m == voice.microphone).map_or(0, |i| i + 1) };
+        Control::Choice { options: options.into(), index }
+    };
+    vec![
+        row(SettingId::VoiceSendAfter, "voice_send_after", words("voice_send_after", "hint"), send_after),
+        row(SettingId::VoiceApprove, "voice_approve", words("voice_approve", "hint"), Control::Toggle(voice.approve)),
+        row(SettingId::VoiceIdle, "voice_idle", words("voice_idle", "hint"), idle),
+        row(SettingId::VoiceLanguages, "voice_languages", words("voice_languages", "hint"), languages),
+        row(SettingId::VoiceModel, "voice_model", words("voice_model", "hint"), choice("voice_model", &crate::voice::MODELS, &voice.model)),
+        row(SettingId::VoiceMicrophone, "voice_microphone", words("voice_microphone", "hint"), microphone),
+        row(SettingId::VoiceReadAloud, "voice_read_aloud", words("voice_read_aloud", "hint"), Control::Toggle(voice.read_aloud)),
+        row(SettingId::VoiceInterrupt, "voice_interrupt", words("voice_interrupt", "hint"), Control::Toggle(voice.interrupt)),
+    ]
+    .into_iter()
+    .chain(crate::voice::SPOKEN.iter().enumerate().map(|(i, language)| {
+        // English's own voice first, flow-say's own; then each the language has.
+        let own = language.key == "english";
+        // Then every other language's, which read this one in their own sound.
+        let mut options: Vec<String> = own.then(|| words("voice_english", "own").to_string()).into_iter().collect();
+        let voices = crate::voice::row_voices(language);
+        options.extend(voices.iter().map(|v| match crate::voice::spoken_by(v).filter(|s| s.code != language.code) {
+            Some(theirs) => tf("settings.voice_lent", &[("voice", v), ("language", &t(&format!("settings.voice_{}.language", theirs.key)))]),
+            None => v.to_string(),
+        }));
+        let chosen = crate::voice::voice_for(voice, language);
+        let index = match (own && chosen.is_empty(), voices.iter().position(|v| *v == chosen)) {
+            (true, _) => 0,
+            (false, Some(i)) => i + usize::from(own),
+            (false, None) => 0,
+        };
+        let name = format!("voice_{}", language.key);
+        row(SettingId::VoiceOf(i as u8), &name, words(&name, "hint"), Control::Choice { options: options.into(), index })
+    }))
+    .collect()
+}
+
 fn assistant_rows(cfg: &Config, auto_mode: bool, has_key: bool, usage: Usage, since: u64, (facts, tasks): (usize, usize), lines: usize) -> Vec<Entry> {
     let provider = cfg.ai.provider();
     let known = provider.models();
@@ -3819,7 +3920,7 @@ mod tests {
         // Every section has a header, the CRT's, the keys', the apps' and
         // the sounds' closed at first.
         let first = headers(&cfg);
-        assert_eq!(first.len(), 16);
+        assert_eq!(first.len(), 17);
         assert_eq!(
             first.iter().filter(|(_, open, _)| !open).map(|(id, ..)| *id).collect::<Vec<_>>(),
             [SettingId::Section(Section::Crt), SettingId::Section(Section::Keys), SettingId::Section(Section::Apps), SettingId::Section(Section::Sound)]

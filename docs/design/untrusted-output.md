@@ -444,6 +444,41 @@ oh-my-posh's transient prompt run unguarded; 633;P and OSC 7 are taken
 from any output, as nvim and yazi send them; system startup files see
 `FLOW_NONCE` before the hook unsets it, and the nonce shows in `set`.
 
+## Voice mode: a voice in the room, and flow-listen's words
+
+Added with voice mode (`docs/design/voice-mode.md`, 2026-12-19).
+
+**What it does.** Two more senders: what flow-listen hears, which is any
+voice in the room, and the lines it writes on its standard output. Flow
+runs only the flow-listen and flow-say flowapp installed (`voice::installed`:
+`apps/bin/`'s copy, where `installed.json` lists the app with that
+program), never one found on the PATH. What's heard is taken as the
+user's typing: control characters out (`voice::heard_text`), at most the
+input's `Input::MOST`, and it shows in the input before it's sent. A card
+is answered by voice once Flow has read it out in full, or as it's read
+where it isn't high risk, its question in Flow's own words after the
+model's (`voice.ask.*`, none of which is an answer to itself), with the
+turn yes or no and nothing else, a phrase at a time, a no in it making it
+a no (`voice::answer`); high risk needs two yeses, each a turn of its own,
+after its question's read in full. A server's form or link, an outside
+app's card, a password and Settings are never answered by voice: the
+microphone stays open from Talk until it's turned off, as the user asked,
+and what's heard while any of them is in front goes nowhere, as does
+what's heard as Flow reads where speaking can't stop it. `flow-settings` sees
+none of `[voice]` (`open_to_programs`), so nothing printed in a tab can
+turn the microphone on or approving by voice off.
+
+**Why this way.** The model can word a card's explanation however it
+likes, so Flow's own question comes last, and the answer that counts is
+Flow's to hear, never the model's to read. A program in a tab could
+otherwise listen through Flow, or have Flow approve what it asked.
+
+**What it leaves.** A voice in the room, a video or a call, is taken as
+the user's, and one that says "yes" twice at the right moments runs a
+high-risk command. What's heard shows before it goes, cards are read
+aloud first, and headphones keep flow-say's voice and others out of the
+microphone; approving by voice can be turned off in Settings.
+
 ## What it leaves
 
 All of the above in one place:

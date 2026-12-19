@@ -405,6 +405,13 @@ pub trait Platform: Sync {
         false
     }
 
+    /// Whether the screen is locked, which ends voice mode
+    /// (`docs/design/voice-mode.md`): none where Flow can't tell. Read once
+    /// a second while voice mode is on.
+    fn screen_locked(&self) -> Option<bool> {
+        None
+    }
+
     /// Listens for outside apps' `flow-mcp` ([`crate::mcp::bridge`]), each
     /// call handed to `handler`: the socket in Flow's config folder, or
     /// Windows' pipe, the user's alone. Dropped, it stops. An error says why

@@ -74,6 +74,15 @@ The last 200 are kept, and come back after Flow restarts too while
 [Memory](#memory) is on, which keeps them in its journal; one that looks
 like it holds a password, a token or a key is kept only until Flow quits.
 
+## Talking with it
+
+[Voice mode](voice.md) lets you speak to the assistant and hear its
+replies, through two of Flow's apps, flow-listen and flow-say: **Talk**
+beside Attach, or `/talk`. Your words show in the input and go 1.5 s
+after you stop; the reply is read aloud without its code; a card is
+answered with a spoken yes or no, and high risk is asked twice.
+`/dictate` puts what you say at the caret instead, never sending it.
+
 ## Ask why
 
 When a command you ran fails (any exit code but 0, and not Ctrl+C's 130),

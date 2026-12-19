@@ -1,0 +1,220 @@
+[← Flow's manual](../../README.md#documentation)
+
+# Voice mode
+
+Voice mode lets you talk with the [assistant](assistant.md) and hear its
+replies: you say what you want, your words go as your message, and the
+reply is read aloud. You can also answer the assistant's cards by voice,
+and dictate into its input.
+
+![The assistant's panel in voice mode: a spoken message in the input, about to be sent, and the title bar's pill lit red](../screenshots/voice.png)
+
+## What it needs
+
+Two of Flow's [apps](flowapp.md):
+- **flow-listen** hears you, on this computer, with OpenAI's Whisper
+  (large-v3-turbo, through whisper.cpp). What it hears is kept in memory
+  only, never written to disk or sent anywhere, and dropped once it's
+  text.
+- **flow-say** reads aloud, in Kokoro's voices.
+
+Install them in a tab with `flowapp install flow-listen flow-say`, or in
+Settings' **Apps**. Without flow-say, voice mode still hears you, but the
+replies stay on screen and cards are answered with the keys alone.
+
+The first time voice mode starts, Flow asks to fetch Whisper's model, 574
+MB from Hugging Face, in a strip over the panel's input: **Fetch**, or
+**Not now** (Esc). On the Mac, the first time the microphone opens, macOS
+asks whether Flow may use it.
+
+Flow runs only the copies flowapp installed, never a program of the same
+name found elsewhere on the PATH.
+
+## Turning it on and off
+
+- **Talk**, beside Attach at the end of the panel's input;
+- `/talk` in the panel;
+- **Voice Mode** in the [command palette](terminal.md#the-command-palette);
+- its own key, which has none at first: set one in Settings' **Keys**
+  ([Flow's keys](keys.md#changing-flows-keys)).
+
+While it's on, the title bar's **🎙 voice** pill says so: dim while the
+microphone is closed, **🎙 listening** in red while it's open, **🔊
+speaking** while Flow reads aloud. A click on it ends voice mode, and so
+do Talk again, closing the panel, and Esc when nothing else in the panel
+takes it.
+
+A strip over the input says what it's doing: listening, with a meter of
+how loud it hears you; hearing; sending; speaking; or the question Flow
+just asked aloud.
+
+## Talking
+
+Speak, then pause. A moment after you stop, your words show in the input,
+its › in red, and a red line along its foot shortens until, 1.5 s later,
+they're sent as your message, just as if you'd typed them and pressed
+Enter.
+- **Speaking again** before then adds to them.
+- **A key or a click in the input** keeps them there to correct; Enter
+  sends them. Words you say meanwhile are added, still kept.
+- **Send after** in Settings' **Voice** changes the 1.5 s, or makes it
+  wait for Enter.
+
+From Talk until you turn it off, the microphone stays open, and the
+system's own sign (the Mac's orange dot, Windows' microphone in the
+taskbar) stays on. While the assistant works, what you say waits in the
+input and goes once it's done. While Settings, help, the palette or
+another app's question is in front, what you say goes nowhere.
+
+## The reply read aloud
+
+Each piece of the reply is read as it's finished: what it said before a
+tool call, and the rest when it's done. Its prose, list items and headings
+are read; its code, commands, tables, paths and links' addresses aren't,
+and stay on screen. While voice mode is on, the assistant is told you're
+listening, so it answers in a few short sentences and puts commands in
+blocks of their own.
+
+A reply mostly in Japanese is read in a Japanese voice (**Japanese voice**,
+`jf_alpha` at first), since each Kokoro voice speaks its own language
+alone; anything else in flow-say's own voice. **Esc** stops the reading.
+**Read replies aloud** turns it off.
+
+### Speaking over a reply
+
+You don't have to wait for Flow to finish: start speaking while it reads
+a reply and the reading stops at once, even while the assistant is still
+at work. What you say then is your next message, sent as any is (once
+the assistant's done, if it's still working). A word that only stops it,
+"stop", "wait", "OK", "thank you", "ストップ", "待って", goes nowhere: the
+reading just stays stopped.
+
+This needs **headphones**. To hear you over its own voice, Flow keeps the
+microphone open while it reads, and through the speakers it hears itself.
+When that happens, Flow knows its own words, reads on from where it
+stopped, and after the second time stops listening while it reads on
+those speakers: a toast names them, and Esc still stops the reading
+there. Turning voice mode off and on tries again, and headphones plugged
+in later are listened over again. **Speak to interrupt** turns it off.
+
+### Another voice
+
+Ask the assistant: "can you change your voice?", "could you sound like a
+man?", "a British voice, please". It picks one of flow-say's voices that
+fits, and says a line in it; the replies after are read in it too. Asked
+in Japanese, it changes the Japanese voice.
+
+Flow reads a reply in the voice set for the language it's written in:
+English, Japanese, Chinese, French, Spanish, Italian, Portuguese or
+Hindi. Any voice can be set for any of them, and reads it the way it
+reads its own language: ask for Siwis, flow-say's French voice, and the
+assistant's English replies come in English with a French accent (and
+numbers in French). Ask for replies in French and it answers in French,
+read in the French voice. Settings' **English voice**, **Japanese
+voice** and the others show the voice in use for each and change it by
+hand, every voice in each, its language's own first; English's first
+choice is flow-say's own, the voice flow-say keeps for you.
+
+## Approving by voice
+
+When one of the assistant's cards waits for you, Flow reads it out, then
+asks in its own words: "May I run it?" for a command, "May I use *tool*
+from *server*?" for an MCP server's tool. Say yes or no:
+- **yes:** yes, yeah, sure, okay, go ahead, run it, do it, sounds good,
+  "yes, run it", "yeah, go ahead and run it", はい, お願いします, どうぞ,
+  実行して;
+- **no:** no, nope, skip, stop, cancel, don't, not now, "no, don't run
+  it", いいえ, いや, やめて, キャンセル.
+
+Your answer must be only that, in English or Japanese, whatever Flow's
+language: "yes, and then delete the rest" or "run it in the other
+folder" is no answer. A no skips the card, as Skip does. You needn't wait
+for the question to end: with **Speak to interrupt** on, say yes or no as
+soon as you know, and Flow stops asking. A high-risk card's answer counts
+only once its question has been read in full.
+
+**High risk is asked twice.** For a command Flow rates high risk, a plan
+to work on its own, and anything asked while it works on its own, Flow
+says why and asks "Are you sure?", then "Are you really sure?", and only
+two yeses, each its own answer, run it.
+
+![A high-risk command's card waiting, the strip asking "Are you really sure? Say yes or no."](../screenshots/voice-approve.png)
+
+If Flow hears anything else, or nothing for 20 seconds, it says once
+"Please say yes or no, or use the card", then leaves the card to you. Keys
+and clicks work all the while. The card notes that it was approved by
+voice, and so does the assistant's journal.
+
+Never answered by voice: an MCP server's questions, an outside app's card,
+a password a command waits for, and Settings. **Approve by voice** in
+Settings' **Voice** turns it off.
+
+## Dictation
+
+- **`/dictate`** hears one turn and puts the words at the input's caret,
+  never sending them.
+- **Its key, held,** does the same for as long as it's held: set one in
+  Settings' **Keys** (it has none at first). Let go during a sentence, and
+  that sentence still goes in.
+
+Either works with voice mode off too, as long as the assistant isn't at
+work and Flow isn't speaking.
+
+## When it stops by itself
+
+Voice mode stops, and a note says why, when:
+- Flow is put away (the hotkey, or **Hide**) or minimized;
+- the screen locks (on the Mac; Windows and Linux to come);
+- nobody has spoken for as long as **Stop after** says, where you've set
+  it (it's Off at first: voice mode listens until you turn Talk off);
+- the microphone fails, or flow-listen ends.
+
+**On the Mac**, a no to macOS's question isn't an error: the microphone
+then gives only silence, and Flow says so. System Settings → Privacy &
+Security → Microphone lets Flow use it; macOS then asks to reopen Flow.
+**On Windows**, the same silence may be Windows' privacy setting "Let
+desktop apps access your microphone". A muted or virtual microphone gives
+it too: Settings' **Microphone** picks another.
+
+Voice mode isn't available in a Flow running as administrator, in a
+window the `flow` command opened, or in snapshots and recordings.
+
+## Settings
+
+Settings' **Voice** section, after the Assistant's (`[voice]` in
+[config.toml](configuration.md)):
+
+| Setting | Key | What it does |
+| --- | --- | --- |
+| Send after | `voice.send_after` | Seconds after you stop speaking that your words go: 1, 1.5 (at first), 2 or 3, or 0 to wait for Enter. |
+| Approve by voice | `voice.approve` | A spoken yes or no answers a card. On at first. |
+| Stop after | `voice.idle` | Seconds with nobody speaking before voice mode stops: 0 (Off, at first: never), 60, 120, 300 or 600. |
+| Languages heard | `voice.languages` | `auto` (Flow's language and the system's), `en`, `ja`, `en,ja`, or `any`. Whisper chooses among them, so a few words of Japanese aren't heard as Korean; `any` lets it choose among every language it knows, for speaking French, say, and hears a short English phrase as another language more often. |
+| Model | `voice.model` | `large-v3-turbo` (574 MB), or `small` (264 MB), quicker on a slow computer and less accurate. |
+| Microphone | `voice.microphone` | A microphone by its name, as `flow-listen --devices` lists them; empty, the system's default. |
+| Read replies aloud | `voice.read_aloud` | On at first. |
+| Speak to interrupt | `voice.interrupt` | Speaking while a reply's read stops it, and a card's question can be answered as it's asked (needs headphones). On at first. |
+| English voice | `voice.english` | The voice a reply in English is read in: empty (at first) for flow-say's own, else any of flow-say's voices (`af_heart`, `bm_george`, `ff_siwis`, …; `flow-say -v '?'` lists them), another language's reading English with its accent. The assistant changes it when you ask. |
+| Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`, `voice.portuguese`, `voice.hindi` | The voice a reply in that language is read in (`zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`, `hf_alpha` at first), any of flow-say's. |
+| Japanese voice | `voice.japanese` | `jf_alpha` (at first), `jf_gongitsune`, `jf_nezumi`, `jf_tebukuro` or `jm_kumo`. |
+
+Programs in a tab can't change any of these: `flow-settings` doesn't see
+`[voice]`, so nothing printed in a tab can turn your microphone on or
+approving by voice off.
+
+## What to keep in mind
+
+A voice in the room, a video or a call, is heard as yours. What's heard
+shows before it's sent, cards are read aloud before a yes counts, and high
+risk needs two; headphones keep flow-say's voice and others out of the
+microphone. Whisper mishears names, numbers and codes most of all, so
+look at what's in the input before it goes, or keep it with a key and
+correct it.
+
+**AirPods and other Bluetooth headphones** switch to a phone call's sound
+while their microphone is open, and cut what's playing for a moment as
+they switch. Flow waits for the microphone before it reads, so no words
+are lost, but a reply may begin a moment later. For the headphones' full
+sound throughout, choose the computer's own microphone in Settings'
+**Microphone**: speaking over Flow still works, since the headphones
+keep Flow's voice out of it.

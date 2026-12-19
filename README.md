@@ -142,6 +142,8 @@ see every command. It uses Claude, GPT or Gemini, with your own key.
   carries on after a restart.
 - **It can [work on its own](docs/manual/assistant.md#working-on-its-own)** for the time and
   tokens you give it.
+- **[Talk to it](docs/manual/voice.md)** and hear it answer, on your own
+  computer: say yes or no to what it asks, and twice for anything risky.
 - **`/undo`** puts back the files a task changed.
 - **[MCP servers](docs/manual/assistant.md#mcp-servers)** let it reach your other tools.
 
@@ -382,6 +384,9 @@ screen shows secrets.
 - [The assistant](docs/manual/assistant.md): Ask why, guide and auto mode,
   where it works, files, your instructions and skills, MCP servers, helpers,
   working on its own, memory, and the token cap.
+- [Voice mode](docs/manual/voice.md): talking with the assistant and
+  hearing its replies, approving by voice, and dictation, through
+  flow-listen and flow-say.
 - [Outside apps: MCP](docs/manual/outside-apps.md): Claude Code, Claude
   Desktop or Cursor using Flow's tabs through `flow-mcp`.
 

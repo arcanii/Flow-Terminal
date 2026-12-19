@@ -112,6 +112,13 @@ pub enum Hit {
     ToggleOnTop,
     /// The title bar's clock of a recording under way, which stops it.
     StopRecording,
+    /// The panel's Talk, beside Attach: voice mode on or off.
+    Talk,
+    /// The title bar's voice pill, which ends voice mode (or dictation).
+    StopVoice,
+    /// The voice strip's question for Whisper's model: Fetch, and Not now.
+    VoiceFetch,
+    VoiceNotNow,
     KeyStatus,
     OpenSettings,
     Minimize,
@@ -705,6 +712,38 @@ pub enum Entry {
     Resume { task: i64, ask: String, summary: String, next: String, restart: bool, own: Option<u64>, steps: Option<(usize, usize)> },
 }
 
+/// What the title bar's voice pill says (`docs/design/voice-mode.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VoicePill {
+    /// Voice mode on, the microphone closed: dim.
+    On,
+    /// The microphone open for a turn or an answer: lit red.
+    Listening,
+    /// Open for dictation: lit red.
+    Dictating,
+    /// Flow reading aloud.
+    Speaking,
+}
+
+/// Voice mode as it's drawn: the title bar's pill, and the strip over the
+/// panel's input saying what it's doing (`App::voice_view`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoiceView {
+    pub pill: VoicePill,
+    /// Voice mode is on (else it's dictation alone).
+    pub mode: bool,
+    pub strip: String,
+    /// How loud the microphone is, 0 to 1, while it's open.
+    pub level: Option<f32>,
+    /// The question whether to fetch Whisper's model is up: Fetch and Not
+    /// now.
+    pub fetch: bool,
+    /// The share left of the wait before words heard are sent.
+    pub sending: Option<f32>,
+    /// The input's words were spoken, and wait to be sent.
+    pub spoken: bool,
+}
+
 pub struct AiPanel {
     pub open: bool,
     pub focus: bool,
@@ -1286,6 +1325,8 @@ pub struct View<'a> {
     pub elevated: bool,
     /// How long the terminal has been recorded, while it is.
     pub recording: Option<std::time::Duration>,
+    /// Voice mode, or dictation, as it's drawn: none while it's off.
+    pub voice: Option<VoiceView>,
     /// The session of the pane in front of the tab in front.
     pub session: Option<&'a Session>,
     /// The tab in front's panes, each where it's laid out; one where it
@@ -1874,6 +1915,22 @@ fn draw_title(c: &mut Canvas<'_>, v: &View<'_>, hits: &mut Vec<(Rect, Hit)>, nam
         rx -= c.text_width(label) + 20.0 * s;
         let r = pill(c, v, rx, label, on, ACCENT);
         hits.push((r, Hit::ToggleOnTop));
+        rx -= 6.0 * s;
+    }
+
+    // Voice mode: dim while the microphone's closed, lit red while it's
+    // open, lit while Flow reads aloud; a click ends it.
+    if let Some(voice) = &v.voice {
+        let (key, lit, color) = match voice.pill {
+            VoicePill::On => ("title.voice", false, BAD),
+            VoicePill::Listening => ("title.listening", true, BAD),
+            VoicePill::Dictating => ("title.dictating", true, BAD),
+            VoicePill::Speaking => ("title.speaking", true, ACCENT),
+        };
+        let label = i18n::t(key);
+        rx -= c.text_width(label) + 20.0 * s;
+        let r = pill(c, v, rx, label, lit, color);
+        hits.push((r, Hit::StopVoice));
         rx -= 6.0 * s;
     }
 
@@ -2958,7 +3015,11 @@ fn draw_input(c: &mut Canvas<'_>, v: &View<'_>, p: Rect, hits: &mut Vec<(Rect, H
     let text_x = input_x + 10.0 * s + c.text_width("› ");
     let attach = t("attach.button");
     let attach_x = input_x + input_w - 8.0 * s - small_button_w(c, attach, s);
-    let room = ((attach_x - 8.0 * s) - text_x).max(4.0 * cw);
+    // Talk, voice mode's button, before Attach.
+    let voice_on = v.voice.as_ref().is_some_and(|voice| voice.mode);
+    let talk = t(if voice_on { "voice.talking" } else { "voice.talk" });
+    let talk_x = attach_x - 6.0 * s - small_button_w(c, talk, s);
+    let room = ((talk_x - 8.0 * s) - text_x).max(4.0 * cw);
 
     // What's shown: the text, with what the input method composes at the
     // caret, each composed character marked Some(converting).
@@ -2997,13 +3058,27 @@ fn draw_input(c: &mut Canvas<'_>, v: &View<'_>, p: Rect, hits: &mut Vec<(Rect, H
     if ai.focus {
         c.outline(input.x, input.y, input.w, input.h, rgba(ACCENT, 0.45), 10.0 * s, 1.0);
     }
+    // Words heard, waiting to be sent: the prompt in red, and a line along
+    // the input's foot that shortens as the send nears.
+    let spoken = v.voice.as_ref().is_some_and(|voice| voice.spoken);
     if first == 0 {
-        c.text(input_x + 10.0 * s, top, "› ", rgba(ACCENT, 1.0), true);
+        c.text(input_x + 10.0 * s, top, "› ", rgba(if spoken { BAD } else { ACCENT }, 1.0), true);
     }
-    // Attach, at the input's right end, on its last row.
+    if let Some(left) = v.voice.as_ref().and_then(|voice| voice.sending) {
+        let w = (input.w - 20.0 * s) * left.clamp(0.0, 1.0);
+        c.rect(input.x + 10.0 * s, input.y + input.h - 3.0 * s, w, 2.0 * s, rgba(BAD, 0.8), 1.0 * s);
+    }
+    // Attach, at the input's right end, on its last row, and Talk before it,
+    // red while voice mode is on.
     small_button(c, v, (attach_x, top + (shown - 1) as f32 * ch), attach, DIM, Hit::Attach, hits);
+    small_button(c, v, (talk_x, top + (shown - 1) as f32 * ch), talk, if voice_on { BAD } else { DIM }, Hit::Talk, hits);
+    // Voice's strip over the input, saying what it's doing.
+    let strip_top = match &v.voice {
+        Some(voice) => draw_voice(c, v, voice, input, hits),
+        None => input.y,
+    };
     // The files to go with the next message, in rows of chips above it.
-    let chips_top = draw_chips(c, v, Rect::new(input.x, p.y, input.w, input.y - p.y), hits);
+    let chips_top = draw_chips(c, v, Rect::new(input.x, p.y, input.w, strip_top - p.y), hits);
     let along = |from: usize, to: usize| chars[from..to.max(from)].iter().map(|&chr| width(chr)).sum::<f32>();
     let blink = 0.55 + 0.45 * (v.time * 4.0).sin().abs();
     if chars.is_empty() {
@@ -3617,6 +3692,41 @@ fn reply_copy_row(rows: &[Row], hovered: Option<usize>) -> Option<usize> {
 /// mark, its name cut to fit, its size, and a ✕. One that looks like a
 /// secret is orange and asks for a click before it may go. Returns the
 /// top of the chips, or the foot of `room` where there are none.
+/// Voice's strip over the panel's input (`input`): what it's doing in
+/// words, a meter of the microphone's level while it's open, and the
+/// question for Whisper's model with Fetch and Not now. Returns its top.
+fn draw_voice(c: &mut Canvas<'_>, v: &View<'_>, voice: &VoiceView, input: Rect, hits: &mut Vec<(Rect, Hit)>) -> f32 {
+    let s = v.layout.scale;
+    let ch = c.cell.height;
+    let h = ch + 8.0 * s;
+    let r = Rect::new(input.x, input.y - h - 6.0 * s, input.w, h);
+    let listening = voice.level.is_some();
+    let color = if listening || voice.spoken { BAD } else { ACCENT };
+    c.rect(r.x, r.y, r.w, r.h, rgba(color, 0.10), 8.0 * s);
+    let ty = r.y + (h - ch) * 0.5;
+    let mut x = r.x + 10.0 * s;
+    // The meter: a bar as loud as the microphone hears.
+    if let Some(level) = voice.level {
+        let (mw, mh) = (36.0 * s, 6.0 * s);
+        let my = r.y + (h - mh) * 0.5;
+        c.rect(x, my, mw, mh, rgba(BAD, 0.22), mh * 0.5);
+        c.rect(x, my, (mw * level.clamp(0.0, 1.0)).max(mh), mh, rgba(BAD, 0.9), mh * 0.5);
+        x += mw + 8.0 * s;
+    }
+    let mut room = r.x + r.w - 8.0 * s;
+    if voice.fetch {
+        let (yes, no) = (t("voice.fetch"), t("voice.not_now"));
+        room -= small_button_w(c, no, s);
+        small_button(c, v, (room, ty), no, DIM, Hit::VoiceNotNow, hits);
+        room -= 6.0 * s + small_button_w(c, yes, s);
+        small_button(c, v, (room, ty), yes, ACCENT, Hit::VoiceFetch, hits);
+        room -= 8.0 * s;
+    }
+    let words = fit(c, &voice.strip, (room - x).max(c.cell.width * 4.0));
+    c.text(x, ty, &words, rgba(color, 1.0), false);
+    r.y - 4.0 * s
+}
+
 fn draw_chips(c: &mut Canvas<'_>, v: &View<'_>, room: Rect, hits: &mut Vec<(Rect, Hit)>) -> f32 {
     use crate::ai::files::Kind;
     let ai = v.ai;
