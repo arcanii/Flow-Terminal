@@ -1,3 +1,5 @@
+# frozen_string_literal: true
+
 cask "flow-terminal" do
   version "@VERSION@"
   sha256 "@SHA256@"
