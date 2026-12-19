@@ -3984,11 +3984,14 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
 - A patch release adds a fourth number to what people see: `patch` under
   `[workspace.metadata.flow]` (`build_number::shown_version`: 0.1.25 with
   `patch = 1` was `version::VERSION` `0.1.25.1`), back to 0 when `version`
-  goes up. It was 0 for 0.1.52, the Mac's first, which brought voice
-  mode (`docs/design/voice-mode.md`: talking with the assistant through
-  flow-listen and flow-say, replies read in a voice for each language and
-  spoken over, cards approved by voice, dictation; decided 2026-12-19),
-  after 1 for 0.1.51.1, Windows alone, which brought drawing
+  goes up. It's 1 for 0.1.52.1, the Mac's alone, which brought voice
+  mode's Listen (always, only the user's voice, by name, while a key is
+  held), replies read through flow-listen 0.1.1's echo cancelling and
+  voices mixed (decided 2026-12-19), after 0 for 0.1.52, the Mac's first,
+  which brought voice mode (`docs/design/voice-mode.md`: talking with the
+  assistant through flow-listen and flow-say, replies read in a voice for
+  each language and spoken over, cards approved by voice, dictation;
+  decided 2026-12-19), after 1 for 0.1.51.1, Windows alone, which brought drawing
   on the faster GPU where the computer has no battery
   (`render::power_preference`) and the glass's noise hashed with
   integers, so an NVIDIA card draws the clouds and the water without
