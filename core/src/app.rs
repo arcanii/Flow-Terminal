@@ -896,6 +896,10 @@ pub struct App {
     memory: Memory,
     memory_kept: (usize, usize),
     memory_clear_at: Option<Instant>,
+    /// The user's voice learned, from how many sentences, for Settings; and
+    /// when Forget was last pressed, which a second press confirms.
+    voice_learned: Option<usize>,
+    voice_forget_at: Option<Instant>,
     /// The task the conversation is journaled under, from its first message.
     task: Option<i64>,
     /// No message of this conversation has gone yet: the next carries the
@@ -1299,6 +1303,8 @@ impl App {
             memory,
             memory_kept: (0, 0),
             memory_clear_at: None,
+            voice_learned: None,
+            voice_forget_at: None,
             task: None,
             fresh_conversation: true,
             own: None,
@@ -8406,6 +8412,7 @@ impl App {
             outside: self.outside.view.clone(),
             servers: self.servers.view.clone(),
             microphones: self.microphones.clone(),
+            voice_learned: self.voice_learned,
         };
         settings::entries(config, &self.fonts, self.text_grid(), &self.profiles, self.ai.auto_mode, self.has_key, tally)
     }
@@ -8418,6 +8425,7 @@ impl App {
             self.see_apps();
             self.see_memory();
             self.ask_microphones();
+            self.see_voiceprint();
             self.menu = Some(SettingsMenu::default());
         }
         self.request_redraw();
@@ -10086,8 +10094,18 @@ impl App {
             SettingId::VoiceListen => {
                 if let Some(&mode) = crate::voice::LISTEN_MODES.get(pick) {
                     self.config.voice.listen = mode.to_string();
+                    self.voice_listen_changed();
                 }
             }
+            SettingId::VoiceYours => match change {
+                Change::Action(1) => self.forget_voice(),
+                Change::Action(_) | Change::Toggle => {
+                    self.learn_voice();
+                    return;
+                }
+                _ => {}
+            },
+            SettingId::VoiceMatch => self.config.voice.match_at = settings::slider_value(self.config.voice.match_at as f32, change, crate::voice::MATCH_AT).round() as u32,
             SettingId::VoiceInterrupt => self.config.voice.interrupt = flip(self.config.voice.interrupt),
             SettingId::VoiceOf(i) => {
                 if let Some(language) = crate::voice::SPOKEN.get(i as usize) {

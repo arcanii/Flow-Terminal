@@ -67,11 +67,15 @@ everything that decides without a window (tested alone);
   which ends it; it's killed if it hasn't ended a second later.
 - **What Flow says** (`voice::Ask`, a JSON line each, at most 64 KiB):
   `{"listen": {"languages": [...], "for": "turn" | "answer", "device":
-  "…"}}`, `{"hold": true}`, `{"fetch": true}`.
-- **What it hears back** (`voice::Told`): `ready`, `missing` (the bytes
-  to fetch), `fetching` (done and of), `open` and `closed` (the
+  "…", "voices": true}}`, `{"hold": true}`, `{"fetch": true}`, and
+  `{"fetch": "voices"}` for the voice model (Only my voice, below).
+- **What it hears back** (`voice::Told`): `ready` (with `plays` and
+  `voices`), `missing` (the bytes to fetch), `fetching` (done and of),
+  `voices` (the voice model fetched and loaded), `open` and `closed` (the
   microphone), `level` (about ten a second, for the meter), `speech` true
-  and false, `heard` (text and language), and `error` with its kind. A
+  and false, `voice` (a turn's first voiceprint, where asked), `heard`
+  (text, language, seconds, and its `voice` where asked), and `error`
+  with its kind. A
   line that doesn't read, or past 64 KiB, goes to the log and is passed
   over.
 - **What's heard** is taken as typed text: control characters out
@@ -187,6 +191,9 @@ meant for Flow:
   stops it once it's heard calling Flow, so neither a TV nor Flow's own
   voice through the speakers stops it, and a card's question isn't
   answered as it's read.
+- **Only my voice** ("mine"; asked for on 2026-12-19, after the user asked
+  whether flow-listen could tell people apart): only turns in the user's
+  own voice count. See "Only my voice" below.
 - **While a key is held** ("key"): `Command::HoldToTalk` (Hold to Talk,
   no key at first, set in Keys; caught in `on_key` as dictation's key
   is) opens the microphone while it's held (`Voice::talk`, `Talk`,
@@ -195,6 +202,66 @@ meant for Flow:
   it turns voice mode on and stops a reply being read, so on speakers
   Flow never hears itself over what's said. The strip says the key, or
   that it has none.
+
+## Only my voice
+
+Whisper writes down what's said, not who said it, so flow-listen gained a
+second, small model that does (Flow-Listen's `DESIGN.md`, "Whose voice"):
+WeSpeaker's CAM++, trained on VoxCeleb, 29 MB from Hugging Face, Apache
+2.0, run on the processor in plain Rust through tract. It makes a turn's
+sound into a voiceprint, 512 numbers that come out alike for one voice
+and apart for another's; Flow compares them by their cosine.
+
+- **Measured** (2026-12-19, flow-say's voices and the Mac's, two
+  sentences and a "Yes, run it." each): a voice against its other
+  sentence 0.83 to 0.94, its one-second "yes" against its sentence 0.60
+  to 0.81, another voice at most 0.35 (flow-say's Bella and Heart, which
+  may come from one speaker, up to 0.72). CAM++ was chosen over
+  WeSpeaker's ResNet34-LM, which told them apart as well but took 0.26 s
+  for 4 s of speech to CAM++'s 0.07 s. The user's own four sentences,
+  through the MacBook Pro's microphone, scored 0.81 to 0.90 each against
+  the other three. `voice.match_at`, how alike a turn must be, is 40 %
+  at first (`voice::MATCH_AT`, 25 to 70 in Settings).
+- **The model, the first time:** with Listen on Only my voice and
+  flow-listen's `ready` saying `voices` false, nothing is listened to
+  (`Now::ready` false, `App::voice_needs_voices`) and the strip asks for
+  it as for Whisper's ("Only my voice needs a voice model to tell voices
+  apart, 29 MB from Hugging Face", **Fetch**, **Not now**, which ends
+  voice mode, `voice.voices_declined`). Fetch sends `{"fetch":
+  "voices"}`, the strip shows its progress, and `voices` starts the
+  listening. A fetch that fails asks again; a model that won't load
+  leaves the strip saying so and nothing taken as the user's.
+- **Learning the voice:** in Only my voice with none kept, Flow learns it
+  first (`Voice::learning`, a `Learning`): the strip asks for four
+  sentences read aloud (`voice.learn.1` to `.4`, `LEARN_SENTENCES`), each
+  turn going to `App::voice_learned`, never the input. One shorter than
+  1.5 s (`LEARN_LEAST`) or less than 0.5 alike the ones before
+  (`LEARN_ALIKE`, `voice::learn`) is asked for again; a second unlike one
+  in a row starts over, since the first may have been someone else. The
+  four are kept as `voiceprint.json` beside config.toml
+  (`voice::Voiceprint`, its model named, so one from another model isn't
+  compared; written whole then renamed, 0600; `keep_voiceprint`,
+  `read_voiceprint`), and the mean of them is the user's voice
+  (`Voiceprint::likeness`). Settings' **Your voice** learns it again (the
+  old kept until the new is, `App::learn_voice`) or forgets it (pressed
+  twice, `forget_voice`).
+- **A turn** asked for with `voices` (`Voice::asked_voices`, from
+  `App::voice_weighs`) comes with its voiceprint; one not alike enough is
+  dropped (`App::voice_is_mine`), the strip saying "Left a voice that
+  isn't yours." for 3 s (`NOT_MINE_SHOWN`), card answers and dictation
+  too. The likeness and the bar go to the log at debug.
+- **Speaking over a reading** waits for the voice: speech beginning over
+  it notes it (`Voice::mine_pending`) and stops nothing. About a second
+  in (flow-listen's `voices::EARLY`, 1.5 s of the turn's sound kept),
+  flow-listen tells a first voiceprint (`Told::Voice`); where it's the
+  user's, the reading stops as it would at once in Always
+  (`App::voice_early`, `voice_stopped_by_mine`), so a TV doesn't stop it.
+  A turn too short for one ("stop") is weighed by its last voiceprint as
+  it's heard, and stops the reading then.
+- **Nothing leaves the computer:** flow-listen makes the voiceprints and
+  hands them to Flow on its pipe; Flow keeps the user's in
+  `voiceprint.json` and nowhere else. A short word is harder to tell than
+  a sentence, so a "yes" may need saying again; the help says so.
 
 ## Speaking over a reply
 
@@ -508,7 +575,9 @@ under `[voice]` (`config::VoiceConfig`):
 | Model | `voice.model` | Whisper large-v3-turbo (574 MB), Whisper small (264 MB) |
 | Microphone | `voice.microphone` | the system's default, then each `flow-listen --devices` lists, read as Settings opens on a `flow-voice-devices` thread |
 | Read replies aloud | `voice.read_aloud` | on |
-| Listen | `voice.listen` | Always (at first), When called by name, While a key is held |
+| Listen | `voice.listen` | Always (at first), Only my voice, When called by name, While a key is held |
+| Your voice (Only my voice) | `voiceprint.json` | Learn, or Learn again and Forget (pressed twice) |
+| Voice match (Only my voice) | `voice.match_at` | 25 to 70 %, 40 at first |
 | Speak to interrupt | `voice.interrupt` | on |
 | English voice | `voice.english` | flow-say's own (empty, at first), then its 28 English voices |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, … | every voice, the language's own first |
@@ -537,7 +606,9 @@ Made up, hearing and saying nothing (`App::show_voice`):
 ## What it leaves
 
 For `docs/design/untrusted-output.md`: a voice in the room (a video, a
-call) is taken as the user's. What's heard shows before it goes, cards
+call) is taken as the user's, unless Listen is Only my voice, where it's
+taken only as far as it sounds like theirs: a voice alike enough, or a
+recording of the user, still is. What's heard shows before it goes, cards
 are read aloud before a yes counts, and high risk needs two. Speaking
 over a reply only stops its reading, and what's said is a turn like any
 other, shown before it goes; a card's question is never listened over.
@@ -553,17 +624,27 @@ memory alone.
   a reply being read listened over only where it may be; Flow's own
   words heard back told from the user's, and a turn that only stops it;
   the languages from the interface's and the system's.
+- `voice.rs`, Only my voice: the `voice` lines and `voices` asked; a
+  voice's likeness to the mean; a sentence learned only long enough and
+  alike; the voiceprint kept 0600 and read back only from this model.
+- Flow-Listen: the filter bank against the Fourier transform and its mel
+  bins; with the real models, a voice alike in two sentences and apart
+  from two others, and a turn's first voiceprint told before it ends,
+  like its last.
 - `settings.rs`: the section's rows and keys; `flow-settings` refused
-  `voice`.
+  `voice`; Your voice and Voice match shown only for Only my voice.
 - `access.rs`: the pill as a toggle.
 - By hand on the Mac, the user speaking: a turn sent, one kept, a reply
   read, a card approved, a high-risk one twice, a no, dictation by
   `/dictate` and by a key held, each stop, a reply spoken over with
-  headphones and on the speakers.
+  headphones and on the speakers; Only my voice's model fetched, the
+  user's voice learned, a TV left unheard.
 
 ## Left for later
 
 - Windows' and Linux's screen lock, as above.
+- Only my voice: several people's voices learned; the voiceprint brought
+  up to date from turns that were surely the user's.
 - From flow-listen's backlog: echo cancellation on Windows and Linux
   (speexdsp's or WebRTC's), and with a microphone chosen other than the
   default; words shown while speaking; replies read as they come.

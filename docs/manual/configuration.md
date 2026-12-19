@@ -162,8 +162,10 @@ Notable settings:
     (`auto`, `en`, `ja`, `en,ja`, `any`; default `auto`), `voice.model`
     (`large-v3-turbo`, `small`; default `large-v3-turbo`),
     `voice.microphone` (a name `flow-listen --devices` lists; default
-    empty, the system's), `voice.read_aloud` (default true), `voice.listen` (`always`, `name`,
-    `key`; default `always`),
+    empty, the system's), `voice.read_aloud` (default true), `voice.listen` (`always`, `mine`,
+    `name`, `key`; default `always`), `voice.match_at` (how alike a turn
+    must be to your voice for `mine`, in percent, 25 to 70; default 40;
+    your voice itself is kept in `voiceprint.json` beside config.toml),
     `voice.interrupt` (speaking while a reply's read stops it; default
     true), `voice.english` (the voice English replies are read in, any of
     flow-say's voices or a mix of them as flow-say writes one,

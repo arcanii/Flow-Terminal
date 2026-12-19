@@ -108,6 +108,9 @@ in later are listened over again. **Speak to interrupt** turns it off.
 Whisper hears every voice in the room, a TV's too. Settings' **Listen**
 tells Flow what's meant for it:
 - **Always**, at first: everything you say.
+- **Only my voice**: only what's said in your own voice. The TV, and
+  anyone else, is left unheard, and only your voice stops a reading.
+  See below.
 - **When called by name**: only what begins with "Flow": "Flow, what's
   in my home folder?", "Hey Flow, run the tests." Say "Flow" alone and
   what you say next, within 10 seconds, needs no name. A card is answered
@@ -116,6 +119,32 @@ tells Flow what's meant for it:
 - **While a key is held**: Flow listens only while you hold **Hold to
   Talk**'s key, which you give it in Settings' **Keys**. Pressing it also
   stops any reading, so it works on speakers too.
+
+### Only my voice
+
+Whisper writes down what's said, not who said it, so flow-listen tells
+voices apart with a second, small model: WeSpeaker's CAM++, 29 MB from
+Hugging Face. The first time Listen is **Only my voice**, the strip asks
+to fetch it (**Fetch**, or **Not now**, which turns voice mode off).
+
+Then Flow learns your voice: the strip shows four sentences, and you
+read each aloud in turn. One that's too short, or doesn't sound like the
+ones before, is asked for again. What Flow keeps is a voiceprint, numbers
+that say what your voice sounds like, in `voiceprint.json` beside
+config.toml, readable by you alone and never sent anywhere.
+
+From then on each thing said is weighed against it. A voice that isn't
+yours is left, and the strip says so for a moment. Speaking over a
+reading stops it about a second in, once Flow has heard it's you; a
+word too short for that ("stop") stops it when you finish. A word or
+two is harder to tell than a sentence, so a short "yes" may need saying
+again.
+
+Settings' **Your voice** learns it again (the old voiceprint kept until
+the new one's done) or forgets it (**Forget**, pressed twice). **Voice
+match** says how like your voice a turn must sound: higher leaves more
+of the TV out, but may leave you out too when you're far from the
+microphone or have a cold.
 
 ### Another voice
 
@@ -220,7 +249,9 @@ Settings' **Voice** section, after the Assistant's (`[voice]` in
 | Model | `voice.model` | `large-v3-turbo` (574 MB), or `small` (264 MB), quicker on a slow computer and less accurate. |
 | Microphone | `voice.microphone` | A microphone by its name, as `flow-listen --devices` lists them; empty, the system's default. |
 | Read replies aloud | `voice.read_aloud` | On at first. |
-| Listen | `voice.listen` | `always` (at first), `name` (only turns that begin with "Flow"), or `key` (only while Hold to Talk's key is held). |
+| Listen | `voice.listen` | `always` (at first), `mine` (only turns in your own voice), `name` (only turns that begin with "Flow"), or `key` (only while Hold to Talk's key is held). |
+| Your voice | (`voiceprint.json`) | Shown for Only my voice: Learn, or Learn again and Forget (pressed twice). |
+| Voice match | `voice.match_at` | Shown for Only my voice: how alike a turn must be to your voice, in percent, from 25 to 70; 40 at first. |
 | Speak to interrupt | `voice.interrupt` | Speaking while a reply's read stops it, and a card's question can be answered as it's asked (needs headphones). On at first. |
 | English voice | `voice.english` | The voice a reply in English is read in: empty (at first) for flow-say's own, else any of flow-say's voices (`af_heart`, `bm_george`, `ff_siwis`, …; `flow-say -v '?'` lists them), another language's reading English with its accent. The assistant changes it when you ask. |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`, `voice.portuguese`, `voice.hindi` | The voice a reply in that language is read in (`zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`, `hf_alpha` at first), any of flow-say's. |
@@ -232,7 +263,9 @@ approving by voice off.
 
 ## What to keep in mind
 
-A voice in the room, a video or a call, is heard as yours. What's heard
+Unless Listen is Only my voice, a voice in the room, a video or a call,
+is heard as yours; with it, a voice much like yours, or a recording of
+you, still may be. What's heard
 shows before it's sent, cards are read aloud before a yes counts, and high
 risk needs two; headphones keep flow-say's voice and others out of the
 microphone. Whisper mishears names, numbers and codes most of all, so

@@ -117,9 +117,13 @@ pub struct VoiceConfig {
     /// The assistant's replies read aloud by flow-say.
     pub read_aloud: bool,
     /// When voice mode hears a turn (`voice::LISTEN_MODES`): "always";
-    /// "name", only one that begins by calling Flow; "key", only while
-    /// Hold to Talk's key is held.
+    /// "mine", only the user's own voice, as Flow learned it (kept in
+    /// `voiceprint.json`, `voice::Voiceprint`); "name", only one that
+    /// begins by calling Flow; "key", only while Hold to Talk's key is held.
     pub listen: String,
+    /// How alike a turn's voice must be to the user's, in percent, to be
+    /// theirs in "mine" (`voice::MATCH_AT`).
+    pub match_at: u32,
     /// Speaking while a reply's read stops the reading, the microphone
     /// open meanwhile (an output Flow hears itself through left out).
     pub interrupt: bool,
@@ -151,6 +155,7 @@ impl Default for VoiceConfig {
             microphone: String::new(),
             read_aloud: true,
             listen: "always".into(),
+            match_at: 40,
             interrupt: true,
             japanese: "jf_alpha".into(),
             english: String::new(),

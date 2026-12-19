@@ -37,10 +37,11 @@ pub const IDLE: [u64; 5] = [0, 60, 120, 300, 600];
 pub const DICTATION_KEPT: u64 = 120;
 pub const LANGUAGES: [&str; 5] = ["auto", "en", "ja", "en,ja", ANY_LANGUAGE];
 
-/// `voice.listen`'s choices: always; only turns that call Flow by name
-/// (`called`), for a room with a TV or other people talking; or only
-/// while Hold to Talk's key is held.
-pub const LISTEN_MODES: [&str; 3] = ["always", "name", "key"];
+/// `voice.listen`'s choices: always; only the user's own voice, told by
+/// its voiceprint (`Voiceprint`), for a room with a TV or other people
+/// talking; only turns that call Flow by name (`called`); or only while
+/// Hold to Talk's key is held.
+pub const LISTEN_MODES: [&str; 4] = ["always", "mine", "name", "key"];
 
 /// `voice.languages`' choice of every language Whisper knows: flow-listen
 /// takes no list as that.
@@ -372,8 +373,13 @@ const WHISPER: [&str; 100] = [
 pub enum Told {
     /// The model is loaded: listening may start. `plays`: Flow's speech is
     /// played by flow-listen (the Mac's voice processing), which takes it
-    /// out of what it hears.
-    Ready { plays: bool },
+    /// out of what it hears. `voices`: the voice model, which tells voices
+    /// apart, is fetched.
+    Ready { plays: bool, voices: bool },
+    /// The voice model fetched and loaded, as asked.
+    Voices,
+    /// A turn's first voiceprint, a second or so into it, while it goes on.
+    Voice(Vec<f32>),
     /// The model isn't there yet: this many bytes to fetch, on the user's yes.
     Missing { bytes: u64 },
     Fetching { done: u64, of: u64 },
@@ -384,8 +390,9 @@ pub enum Told {
     Level(f32),
     /// Someone started speaking, or stopped.
     Speech(bool),
-    /// A turn heard, as text.
-    Heard { text: String, language: String },
+    /// A turn heard, as text, how long it was, and its voiceprint where
+    /// one was asked for.
+    Heard { text: String, language: String, seconds: f32, voice: Option<Vec<f32>> },
     /// Something went wrong, of a kind Flow says in the user's words, and
     /// a detail for the log.
     Error { kind: String, detail: String },
@@ -408,7 +415,9 @@ pub fn read(line: &str) -> Option<Told> {
     let number = |key: &str| body.get(key).and_then(Value::as_u64);
     let text = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     Some(match kind.as_str() {
-        "ready" => Told::Ready { plays: body.get("plays").and_then(Value::as_bool) == Some(true) },
+        "ready" => Told::Ready { plays: body.get("plays").and_then(Value::as_bool) == Some(true), voices: body.get("voices").and_then(Value::as_bool) == Some(true) },
+        "voices" => Told::Voices,
+        "voice" => Told::Voice(voiceprint_of(body)?),
         "played" => Told::Played {
             id: number("id")?,
             stopped: body.get("stopped").and_then(Value::as_bool) == Some(true),
@@ -420,7 +429,12 @@ pub fn read(line: &str) -> Option<Told> {
         "closed" => Told::Closed,
         "level" => Told::Level(body.as_f64()?.clamp(0.0, 1.0) as f32),
         "speech" => Told::Speech(body.as_bool()?),
-        "heard" => Told::Heard { text: heard_text(body.get("text")?.as_str()?), language: text("language") },
+        "heard" => Told::Heard {
+            text: heard_text(body.get("text")?.as_str()?),
+            language: text("language"),
+            seconds: body.get("seconds").and_then(Value::as_f64).unwrap_or(0.0) as f32,
+            voice: body.get("voice").and_then(voiceprint_of),
+        },
         "error" => Told::Error { kind: text("kind"), detail: text("detail") },
         _ => return None,
     })
@@ -436,11 +450,21 @@ pub enum Purpose {
     Dictate,
 }
 
+/// A voiceprint as flow-listen writes it: a list of numbers, none of them
+/// past what a number can be, and no longer than any model's.
+fn voiceprint_of(value: &Value) -> Option<Vec<f32>> {
+    let numbers = value.as_array().filter(|numbers| (1..=4096).contains(&numbers.len()))?;
+    numbers.iter().map(|x| x.as_f64().filter(|x| x.is_finite()).map(|x| x as f32)).collect()
+}
+
 /// The line asking flow-listen to listen once: among `languages` (none,
 /// any of Whisper's), with the microphone named `device` (empty, the
 /// system's default).
-pub fn listen(languages: &[String], purpose: Purpose, device: &str) -> String {
+pub fn listen(languages: &[String], purpose: Purpose, device: &str, voices: bool) -> String {
     let mut listen = json!({ "for": if purpose == Purpose::Answer { "answer" } else { "turn" } });
+    if voices {
+        listen["voices"] = json!(true);
+    }
     if !languages.is_empty() {
         listen["languages"] = json!(languages);
     }
@@ -1050,6 +1074,142 @@ pub fn error_words(kind: &str) -> Option<&'static str> {
     })
 }
 
+// ---- whose voice ----------------------------------------------------------
+
+/// The voice model flow-listen tells voices apart with (WeSpeaker's CAM++,
+/// Flow-Listen's `fetch::VOICES`), named in a voiceprint kept: one made by
+/// another model can't be compared with what this one makes.
+pub const VOICE_MODEL: &str = "wespeaker-voxceleb-campplus";
+/// Its size, for the strip's question before it's fetched.
+pub const VOICE_MODEL_BYTES: u64 = 29_292_449;
+/// The line fetching it, only after the user's yes.
+pub const FETCH_VOICES: &str = r#"{"fetch":"voices"}"#;
+/// `voice.match_at`'s range in Settings, in percents: how alike a turn's
+/// voice must be to the user's to be theirs. flow-say's voices and the
+/// Mac's scored 0.56 to 0.93 against themselves (a "yes" the least) and at
+/// most 0.36 against others, so 0.40 at first.
+pub const MATCH_AT: (f32, f32, f32) = (25.0, 70.0, 5.0);
+/// Sentences the user reads aloud for Flow to learn their voice.
+pub const LEARN_SENTENCES: usize = 4;
+/// Each at least this long, in seconds, so its voiceprint says who it is.
+pub const LEARN_LEAST: f32 = 1.5;
+/// And at least this alike the ones before it, so a TV or someone else
+/// speaking meanwhile isn't learned as the user.
+pub const LEARN_ALIKE: f32 = 0.5;
+
+/// The user's voice, as the voiceprints of the sentences they read when
+/// Flow learned it, kept beside config.toml (`voiceprint_path`), never
+/// sent anywhere.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Voiceprint {
+    pub model: String,
+    pub prints: Vec<Vec<f32>>,
+}
+
+impl Voiceprint {
+    pub fn new(prints: Vec<Vec<f32>>) -> Self {
+        Self { model: VOICE_MODEL.to_string(), prints }
+    }
+
+    /// How alike `print` is to the user's voice: its cosine with the mean
+    /// of theirs, from -1 to 1.
+    pub fn likeness(&self, print: &[f32]) -> f32 {
+        cosine(&mean(&self.prints), print)
+    }
+}
+
+/// The numbers' mean, place by place: the voice they're all of.
+pub fn mean(prints: &[Vec<f32>]) -> Vec<f32> {
+    let Some(first) = prints.first() else { return Vec::new() };
+    let mut sum = vec![0.0; first.len()];
+    for print in prints {
+        sum.iter_mut().zip(print).for_each(|(s, x)| *s += x);
+    }
+    sum.iter_mut().for_each(|s| *s /= prints.len() as f32);
+    sum
+}
+
+/// Two voiceprints' cosine, from -1 to 1; 0 where either is nothing or
+/// they differ in length.
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() {
+        return 0.0;
+    }
+    let dot: f32 = a.iter().zip(b).map(|(x, y)| x * y).sum();
+    let lengths = a.iter().map(|x| x * x).sum::<f32>().sqrt() * b.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if lengths > 0.0 { dot / lengths } else { 0.0 }
+}
+
+/// Where the user's voiceprint is kept.
+pub fn voiceprint_path() -> PathBuf {
+    crate::config::config_dir().join("voiceprint.json")
+}
+
+/// The voiceprint kept at `path`; none where there's none, or it was made
+/// by another model, or doesn't read.
+pub fn read_voiceprint(path: &Path) -> Option<Voiceprint> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let print: Voiceprint = match serde_json::from_str(&text) {
+        Ok(print) => print,
+        Err(why) => {
+            log::warn!("{}: {why}", path.display());
+            return None;
+        }
+    };
+    let length = print.prints.first().map_or(0, Vec::len);
+    let whole = length > 0 && print.prints.iter().all(|p| p.len() == length && p.iter().all(|x| x.is_finite()));
+    (print.model == VOICE_MODEL && whole).then_some(print)
+}
+
+/// `print` kept at `path`, readable by the user alone, written whole and
+/// then put in place.
+pub fn keep_voiceprint(path: &Path, print: &Voiceprint) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let text = serde_json::to_string(print).map_err(std::io::Error::other)?;
+    let part = path.with_extension("json.part");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&part)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&part, path)
+}
+
+/// The voiceprint at `path` forgotten: the file gone, none being no error.
+pub fn forget_voiceprint(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why),
+        _ => Ok(()),
+    }
+}
+
+/// A sentence read aloud while Flow learns the user's voice, weighed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Learned {
+    Kept,
+    /// Shorter than `LEARN_LEAST`.
+    Short,
+    /// Not like the sentences before it.
+    Unlike,
+}
+
+/// The sentence whose voiceprint is `print`, `seconds` long, after those
+/// learned `before`.
+pub fn learn(before: &[Vec<f32>], print: &[f32], seconds: f32) -> Learned {
+    if seconds < LEARN_LEAST {
+        Learned::Short
+    } else if !before.is_empty() && cosine(&mean(before), print) < LEARN_ALIKE {
+        Learned::Unlike
+    } else {
+        Learned::Kept
+    }
+}
+
 // ---- the programs -------------------------------------------------------
 
 /// The program flowapp installed for `app`, under its folder `root`
@@ -1334,8 +1494,12 @@ mod tests {
 
     #[test]
     fn flow_listens_lines_are_read_and_others_passed_over() {
-        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "device": "MacBook Pro Microphone", "gpu": "Metal"}}"#), Some(Told::Ready { plays: false }));
-        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "gpu": "Metal", "plays": true}}"#), Some(Told::Ready { plays: true }));
+        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "device": "MacBook Pro Microphone", "gpu": "Metal"}}"#), Some(Told::Ready { plays: false, voices: false }));
+        assert_eq!(read(r#"{"ready": {"model": "large-v3-turbo", "gpu": "Metal", "plays": true, "voices": true}}"#), Some(Told::Ready { plays: true, voices: true }));
+        assert_eq!(read(r#"{"voices": {"ready": true}}"#), Some(Told::Voices));
+        assert_eq!(read(r#"{"voice": [0.25, -0.5, 0.125]}"#), Some(Told::Voice(vec![0.25, -0.5, 0.125])));
+        assert_eq!(read(r#"{"voice": []}"#), None);
+        assert_eq!(read(r#"{"voice": [0.1, "x"]}"#), None);
         assert_eq!(read(r#"{"played": {"id": 7, "stopped": false}}"#), Some(Told::Played { id: 7, stopped: false, error: None }));
         assert_eq!(read(r#"{"played": {"id": 8, "stopped": true}}"#), Some(Told::Played { id: 8, stopped: true, error: None }));
         assert_eq!(read(r#"{"played": {"id": 9, "error": "no such file"}}"#), Some(Told::Played { id: 9, stopped: false, error: Some("no such file".into()) }));
@@ -1348,7 +1512,11 @@ mod tests {
         assert_eq!(read(r#"{"speech": true}"#), Some(Told::Speech(true)));
         assert_eq!(
             read(r#"{"heard": {"text": "Run the tests\u001b[31m again,\n please.", "language": "en", "seconds": 3.1, "took": 0.6}}"#),
-            Some(Told::Heard { text: "Run the tests [31m again, please.".into(), language: "en".into() })
+            Some(Told::Heard { text: "Run the tests [31m again, please.".into(), language: "en".into(), seconds: 3.1, voice: None })
+        );
+        assert_eq!(
+            read(r#"{"heard": {"text": "Yes.", "language": "en", "seconds": 0.8, "voice": [0.6, 0.8]}}"#),
+            Some(Told::Heard { text: "Yes.".into(), language: "en".into(), seconds: 0.8, voice: Some(vec![0.6, 0.8]) })
         );
         assert_eq!(
             read(r#"{"error": {"kind": "microphone-silent", "detail": "two seconds of exact silence"}}"#),
@@ -1361,13 +1529,66 @@ mod tests {
     }
 
     #[test]
+    fn a_listen_for_only_the_users_voice_asks_for_voiceprints() {
+        let line: Value = serde_json::from_str(&listen(&[], Purpose::Turn, "", true)).unwrap();
+        assert_eq!(line, json!({"listen": {"for": "turn", "voices": true}}));
+        assert_eq!(serde_json::from_str::<Value>(FETCH_VOICES).unwrap(), json!({"fetch": "voices"}));
+    }
+
+    #[test]
+    fn a_voice_is_the_users_by_its_likeness_to_the_mean_of_theirs() {
+        let yours = Voiceprint::new(vec![vec![1.0, 0.0, 0.0], vec![0.8, 0.6, 0.0]]);
+        assert_eq!(mean(&yours.prints), vec![0.9, 0.3, 0.0]);
+        assert!(yours.likeness(&[0.9, 0.3, 0.0]) > 0.999);
+        assert!(yours.likeness(&[0.0, 0.0, 1.0]).abs() < 1e-6);
+        assert!((cosine(&[1.0, 1.0], &[-2.0, -2.0]) + 1.0).abs() < 1e-6);
+        // Another model's length compares as nothing alike.
+        assert_eq!(yours.likeness(&[1.0, 0.0]), 0.0);
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 0.0]), 0.0);
+    }
+
+    #[test]
+    fn a_sentence_is_learned_once_long_enough_and_like_those_before() {
+        let first = vec![1.0, 0.0];
+        assert_eq!(learn(&[], &first, 2.0), Learned::Kept);
+        assert_eq!(learn(&[], &first, 1.0), Learned::Short);
+        assert_eq!(learn(std::slice::from_ref(&first), &[0.9, 0.3], 2.0), Learned::Kept);
+        // Someone else, or a TV: nothing like the first.
+        assert_eq!(learn(std::slice::from_ref(&first), &[0.1, 1.0], 2.0), Learned::Unlike);
+    }
+
+    #[test]
+    fn a_voiceprint_is_kept_for_the_user_alone_and_read_back_only_from_this_model() {
+        let folder = std::env::temp_dir().join(format!("flow-voiceprint-{}", std::process::id()));
+        let path = folder.join("voiceprint.json");
+        let print = Voiceprint::new(vec![vec![0.6, 0.8], vec![0.8, 0.6]]);
+        keep_voiceprint(&path, &print).unwrap();
+        assert_eq!(read_voiceprint(&path), Some(print.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(!path.with_extension("json.part").exists());
+        // Another model's, or one that doesn't read, is none.
+        keep_voiceprint(&path, &Voiceprint { model: "another".into(), ..print.clone() }).unwrap();
+        assert_eq!(read_voiceprint(&path), None);
+        std::fs::write(&path, r#"{"model": "wespeaker-voxceleb-campplus", "prints": [[0.5, 0.5], [0.5]]}"#).unwrap();
+        assert_eq!(read_voiceprint(&path), None);
+        forget_voiceprint(&path).unwrap();
+        assert!(!path.exists());
+        forget_voiceprint(&path).unwrap();
+        std::fs::remove_dir_all(&folder).ok();
+    }
+
+    #[test]
     fn flows_lines_say_what_to_listen_for() {
         let both = vec!["en".to_string(), "ja".to_string()];
-        let line: Value = serde_json::from_str(&listen(&both, Purpose::Turn, "")).unwrap();
+        let line: Value = serde_json::from_str(&listen(&both, Purpose::Turn, "", false)).unwrap();
         assert_eq!(line, json!({"listen": {"for": "turn", "languages": ["en", "ja"]}}));
-        let line: Value = serde_json::from_str(&listen(&[], Purpose::Answer, "USB Mic")).unwrap();
+        let line: Value = serde_json::from_str(&listen(&[], Purpose::Answer, "USB Mic", false)).unwrap();
         assert_eq!(line, json!({"listen": {"for": "answer", "device": "USB Mic"}}));
-        let line: Value = serde_json::from_str(&listen(&[], Purpose::Dictate, " ")).unwrap();
+        let line: Value = serde_json::from_str(&listen(&[], Purpose::Dictate, " ", false)).unwrap();
         assert_eq!(line, json!({"listen": {"for": "turn"}}));
         assert_eq!(serde_json::from_str::<Value>(HOLD).unwrap(), json!({"hold": true}));
         assert_eq!(serde_json::from_str::<Value>(FETCH).unwrap(), json!({"fetch": true}));
@@ -1388,7 +1609,7 @@ mod tests {
         assert_eq!(languages("ja", "en", &system), ["ja"]);
         // Any language is no list, which flow-listen takes as all it knows.
         assert!(languages(ANY_LANGUAGE, "en", &system).is_empty());
-        assert!(!listen(&[], Purpose::Turn, "").contains("languages"));
+        assert!(!listen(&[], Purpose::Turn, "", false).contains("languages"));
         assert!(languages("auto", "tlh", &[]).is_empty());
     }
 

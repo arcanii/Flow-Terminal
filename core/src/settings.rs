@@ -176,6 +176,9 @@ pub enum SettingId {
     VoiceMicrophone,
     VoiceReadAloud,
     VoiceListen,
+    /// The user's voice, learned for "Only my voice": Learn, Forget.
+    VoiceYours,
+    VoiceMatch,
     VoiceInterrupt,
     /// The voice replies in a language are read in: its place in
     /// `voice::SPOKEN`.
@@ -1744,6 +1747,9 @@ pub struct Tally {
     /// The microphones `flow-listen --devices` listed, for Voice's
     /// Microphone row.
     pub microphones: Vec<String>,
+    /// The user's voice learned, from how many sentences, for Voice's Your
+    /// voice row.
+    pub voice_learned: Option<usize>,
 }
 
 /// Settings' MCP servers: each server in `mcp-servers.json`, how it stands
@@ -2002,7 +2008,7 @@ impl SkillsView {
 /// The menu's rows for the current config. `grid` is what the window
 /// holds at the text size in use, where it's known.
 pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profiles: &[ShellProfile], auto_mode: bool, has_key: bool, tally: Tally) -> Vec<Entry> {
-    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers, microphones } = tally;
+    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers, microphones, voice_learned } = tally;
     let fx = &cfg.fx;
     let shell_index = profiles.iter().position(|p| p.id == cfg.shell.default).unwrap_or(0);
     let clouds = fx.style == "clouds" || !STYLES.contains(&fx.style.as_str());
@@ -2227,7 +2233,7 @@ pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profil
         (Section::Text, text),
         (Section::Crt, crt_rows(cfg)),
         (Section::Assistant, assistant_rows(cfg, auto_mode, has_key, usage, since, memory_kept, instruction_lines)),
-        (Section::Voice, voice_rows(cfg, &microphones)),
+        (Section::Voice, voice_rows(cfg, &microphones, voice_learned)),
         (Section::Skills, skills_rows(cfg, &skills)),
         (Section::OutsideApps, outside_rows(cfg, &outside)),
         (Section::McpServers, servers_rows(cfg, &servers)),
@@ -2368,6 +2374,7 @@ pub fn config_key(id: SettingId) -> Option<String> {
         VoiceMicrophone => concat!("voice", ".microphone"),
         VoiceReadAloud => concat!("voice", ".read_aloud"),
         VoiceListen => concat!("voice", ".listen"),
+        VoiceMatch => concat!("voice", ".match_at"),
         VoiceInterrupt => concat!("voice", ".interrupt"),
         VoiceOf(i) => return crate::voice::SPOKEN.get(i as usize).map(|s| format!("voice.{}", s.key)),
         // Put together, so the words' test doesn't take it for one of
@@ -2395,6 +2402,8 @@ pub fn config_key(id: SettingId) -> Option<String> {
         ServersFile | ServerHow(_) | ServerAuth(_) => return None,
         Skill(_) => "ai.skills_off",
         Section(_) | ThemeGallery | FitScreen | FitText | PresetFile | CrtPreset | TokenUsage | ApiKey | MemoryKept | Instructions | Skills | HistoryKept | About | Restart | UpdateChecks | AppsCatalog | App(_) => return None,
+        // Kept in voiceprint.json, not the config.
+        VoiceYours => return None,
     };
     Some(key.to_string())
 }
@@ -2906,7 +2915,7 @@ fn crt_rows(cfg: &Config) -> Vec<Entry> {
 /// The Assistant section: who answers, how, and with which key.
 /// Voice's rows (`config::VoiceConfig`), the microphone's choices being
 /// those `flow-listen --devices` listed, after the system's default.
-fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
+fn voice_rows(cfg: &Config, microphones: &[String], learned: Option<usize>) -> Vec<Entry> {
     let voice = &cfg.voice;
     let send_after = {
         let label = |secs: f32| if secs <= 0.0 { words("voice_send_after", "enter").to_string() } else { format!("{secs} s") };
@@ -2937,7 +2946,7 @@ fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
         let index = if voice.microphone.is_empty() { 0 } else { options.iter().skip(1).position(|m| *m == voice.microphone).map_or(0, |i| i + 1) };
         Control::Choice { options: options.into(), index }
     };
-    vec![
+    let mut rows = vec![
         row(SettingId::VoiceSendAfter, "voice_send_after", words("voice_send_after", "hint"), send_after),
         row(SettingId::VoiceApprove, "voice_approve", words("voice_approve", "hint"), Control::Toggle(voice.approve)),
         row(SettingId::VoiceIdle, "voice_idle", words("voice_idle", "hint"), idle),
@@ -2949,9 +2958,18 @@ fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
             let index = crate::voice::LISTEN_MODES.iter().position(|m| *m == voice.listen).unwrap_or(0);
             Control::Choice { options: crate::voice::LISTEN_MODES.iter().map(|m| words("voice_listen", m).to_string()).collect(), index }
         }),
-        row(SettingId::VoiceInterrupt, "voice_interrupt", words("voice_interrupt", "hint"), Control::Toggle(voice.interrupt)),
-    ]
-    .into_iter()
+    ];
+    // Only my voice: the voice learned, and how alike a turn must be.
+    if voice.listen == "mine" {
+        let (text, actions) = match learned {
+            Some(n) => (tf("settings.voice_yours.value", &[("n", &n)]), vec![words("voice_yours", "again"), words("voice_yours", "forget")]),
+            None => (words("voice_yours", "none").to_string(), vec![words("voice_yours", "learn")]),
+        };
+        rows.push(row(SettingId::VoiceYours, "voice_yours", words("voice_yours", "hint"), Control::Item { text, actions }));
+        rows.push(row(SettingId::VoiceMatch, "voice_match", words("voice_match", "hint"), slider(crate::voice::MATCH_AT, voice.match_at as f32, format!("{}%", voice.match_at))));
+    }
+    rows.push(row(SettingId::VoiceInterrupt, "voice_interrupt", words("voice_interrupt", "hint"), Control::Toggle(voice.interrupt)));
+    rows.into_iter()
     .chain(crate::voice::SPOKEN.iter().enumerate().map(|(i, language)| {
         // English's own voice first, flow-say's own; then each the language has.
         let own = language.key == "english";
@@ -3784,11 +3802,34 @@ mod tests {
     }
 
     #[test]
+    fn only_my_voice_shows_the_voice_learned_and_how_alike_a_turn_must_be() {
+        crate::i18n::set_language("en", &[]);
+        let mut cfg = Config::default();
+        let ids = |cfg: &Config| voice_rows(cfg, &[], None).into_iter().filter_map(|e| if let Entry::Setting(row) = e { Some(row.id) } else { None }).collect::<Vec<_>>();
+        assert!(!ids(&cfg).contains(&SettingId::VoiceYours) && !ids(&cfg).contains(&SettingId::VoiceMatch));
+        cfg.voice.listen = "mine".into();
+        assert!(ids(&cfg).contains(&SettingId::VoiceMatch));
+        let yours = |learned| {
+            voice_rows(&cfg, &[], learned)
+                .into_iter()
+                .find_map(|e| match e {
+                    Entry::Setting(Row { id: SettingId::VoiceYours, control: Control::Item { text, actions }, .. }) => Some((text, actions)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(yours(None), ("Not learned yet".to_string(), vec!["Learn"]));
+        assert_eq!(yours(Some(4)), ("Learned from 4 sentences".to_string(), vec!["Learn again", "Forget"]));
+        assert_eq!(config_key(SettingId::VoiceMatch).as_deref(), Some(concat!("voice", ".match_at")));
+        assert_eq!(config_key(SettingId::VoiceYours), None);
+    }
+
+    #[test]
     fn a_voice_rows_choices_are_every_voice_and_a_mix_in_force_last() {
         crate::i18n::set_language("en", &[]);
         let mut cfg = Config::default();
         let choice = |cfg: &Config, key: &str| {
-            voice_rows(cfg, &[])
+            voice_rows(cfg, &[], None)
                 .into_iter()
                 .find_map(|entry| match entry {
                     Entry::Setting(Row { id: SettingId::VoiceOf(i), control: Control::Choice { options, index }, .. }) if crate::voice::SPOKEN[i as usize].key == key => Some((options.to_vec(), index)),

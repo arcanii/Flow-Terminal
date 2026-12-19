@@ -3695,7 +3695,16 @@ once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'
 switch, `voice_now`), a working microphone's silence listened through
 (`SILENCES`), echo cancelled where flow-listen plays (`Told::Ready`'s
 `plays`: the Mac's voice processing; `speak_through`, `Lines`,
-`Told::Played`, `STOP`), `voice.listen` (always, by name: `voice::called`,
+`Told::Played`, `STOP`), `voice.listen` (always; only the user's voice, "mine":
+flow-listen's voiceprints, `Told::Voice` early and `Heard`'s `voice`,
+asked with `listen`'s `voices`, `Voice::asked_voices`; the voice model
+fetched on the user's yes, `FETCH_VOICES`, `voice_needs_voices`; the
+user's voice learned from four sentences read aloud, `Learning`,
+`voice::learn`, `voice_learned`, kept as `voiceprint.json`,
+`voice::Voiceprint`, `keep_voiceprint`; each turn weighed,
+`voice_is_mine`, `voice.match_at`; a reading stopped once the voice is
+theirs, `mine_pending`, `voice_early`; Settings' `VoiceYours`, Learn
+and Forget, `VoiceMatch`; by name: `voice::called`,
 `voice_called`, `over_pending`; or while Hold to Talk's key is held:
 `Command::HoldToTalk`, `Talk`, `Now::key_mode`), the microphone open from Talk until it's turned off
 (`voice::wants`; what's heard dropped while Flow reads where speaking

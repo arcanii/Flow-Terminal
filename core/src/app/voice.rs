@@ -3,8 +3,9 @@
 //! it's on, the words it hears put in the panel's input and sent after a
 //! pause, the replies read aloud by flow-say, a card's question asked and
 //! its yes or no heard (high risk's twice), dictation at the input's caret,
-//! a reply's reading stopped by speaking over it, and the stops: put away,
-//! the screen locked, nobody speaking, the microphone's errors.
+//! a reply's reading stopped by speaking over it, the user's own voice
+//! learned and listened for alone (`voice.listen` "mine"), and the stops:
+//! put away, the screen locked, nobody speaking, the microphone's errors.
 
 use std::collections::VecDeque;
 
@@ -45,6 +46,9 @@ const ECHO_STRIKES: u8 = 2;
 /// lets the next turn go without one.
 const TALK_ENDING: Duration = Duration::from_millis(1500);
 const CALLED_FOR: Duration = Duration::from_secs(10);
+
+/// How long the strip says a voice that wasn't the user's was left.
+const NOT_MINE_SHOWN: Duration = Duration::from_secs(3);
 
 /// How long dictation's key, let go during a turn, waits for that turn's
 /// words before it gives up on them.
@@ -143,6 +147,36 @@ pub(super) struct Voice {
     locked_at: Instant,
     /// flow-say missing or failing told once.
     say_told: bool,
+    /// flow-listen has the voice model, which tells voices apart, and the
+    /// fetch going on is its.
+    voices: bool,
+    fetching_voices: bool,
+    /// Why the voice model wouldn't fetch or load, for the strip.
+    voices_trouble: Option<&'static str>,
+    /// The listen asked for voiceprints: what it hears is weighed by whose
+    /// voice it's in.
+    asked_voices: bool,
+    /// The user's voice, as Flow learned it (`voice.listen` "mine").
+    print: Option<listen::Voiceprint>,
+    /// Flow learning the user's voice, sentence by sentence.
+    learning: Option<Learning>,
+    /// The turn being heard began as Flow read, in "mine" mode: the reading
+    /// stops once its voice is the user's, by its first voiceprint or, for
+    /// a turn too short for one, by its last.
+    mine_pending: bool,
+    /// When a turn not in the user's voice was last left, for the strip.
+    not_mine_at: Option<Instant>,
+}
+
+/// Flow learning the user's voice: the voiceprints of the sentences read
+/// so far, what the last one lacked (the strip's words), and how many in a
+/// row were unlike those before; a second starts it over, since the first
+/// may have been someone else.
+#[derive(Default)]
+struct Learning {
+    prints: Vec<Vec<f32>>,
+    note: Option<&'static str>,
+    unlike: u8,
 }
 
 /// A piece read aloud: its words, and whether it's a card's question,
@@ -309,6 +343,14 @@ impl App {
             used: now,
             locked_at: now,
             say_told: false,
+            voices: false,
+            fetching_voices: false,
+            voices_trouble: None,
+            asked_voices: false,
+            print: listen::read_voiceprint(&listen::voiceprint_path()),
+            learning: None,
+            mine_pending: false,
+            not_mine_at: None,
         });
         true
     }
@@ -387,8 +429,8 @@ impl App {
             self.request_redraw();
             return true;
         }
-        if v.missing.is_some() && v.fetching.is_none() {
-            self.stop_voice(Some("voice.off"));
+        if self.voice_asks_fetch() {
+            self.voice_fetch(false);
             return true;
         }
         false
@@ -413,23 +455,171 @@ impl App {
         }
     }
 
-    /// The model's question answered: fetched (Enter, Fetch) or not (Not
-    /// now, which ends voice mode).
+    /// The model's question answered, or the voice model's: fetched
+    /// (Enter, Fetch) or not (Not now, which ends voice mode).
     pub(super) fn voice_fetch(&mut self, yes: bool) {
+        let voices = self.voice_needs_voices();
         if !yes {
-            self.stop_voice(Some("voice.off"));
+            self.stop_voice(Some(if voices { "voice.voices_declined" } else { "voice.off" }));
             return;
         }
         if let Some(v) = self.voice.as_mut().filter(|v| v.missing.is_some() && v.fetching.is_none()) {
             v.fetching = Some((0, v.missing.unwrap_or(0)));
             v.listener.say(listen::FETCH);
+        } else if let Some(v) = self.voice.as_mut().filter(|v| voices && v.fetching.is_none()) {
+            v.fetching = Some((0, listen::VOICE_MODEL_BYTES));
+            (v.fetching_voices, v.voices_trouble) = (true, None);
+            v.listener.say(listen::FETCH_VOICES);
         }
         self.request_redraw();
     }
 
-    /// Whether the model's question waits for its answer.
+    /// Whether the model's question, or the voice model's, waits for its
+    /// answer.
     pub(super) fn voice_asks_fetch(&self) -> bool {
-        self.voice.as_ref().is_some_and(|v| v.missing.is_some() && v.fetching.is_none())
+        let voices = self.voice_needs_voices();
+        self.voice.as_ref().is_some_and(|v| v.fetching.is_none() && (v.missing.is_some() || voices))
+    }
+
+    // ---- whose voice ------------------------------------------------------
+
+    /// Whether what voice mode hears is weighed by whose voice it's in:
+    /// `voice.listen` "mine", Flow listening for the user's voice alone or
+    /// learning it first.
+    fn voice_weighs(&self) -> bool {
+        self.config.voice.listen == "mine" && self.voice.as_ref().is_some_and(|v| v.mode)
+    }
+
+    /// Whether that needs the voice model, which flow-listen hasn't got.
+    fn voice_needs_voices(&self) -> bool {
+        self.voice_weighs() && self.voice.as_ref().is_some_and(|v| v.ready && !v.voices)
+    }
+
+    /// Whether `print`, a turn's voiceprint, is the user's voice; any turn
+    /// is where the listen didn't ask for voiceprints, and none is where it
+    /// did and none came, or no voice is learned.
+    fn voice_is_mine(&self, print: Option<&[f32]>) -> bool {
+        let Some(v) = self.voice.as_ref().filter(|v| v.asked_voices) else { return true };
+        let (Some(yours), Some(print)) = (v.print.as_ref(), print) else { return false };
+        let likeness = yours.likeness(print);
+        let mine = likeness * 100.0 >= self.config.voice.match_at as f32;
+        log::debug!("a voice {:.0}% like the user's ({}% needed): {}", likeness * 100.0, self.config.voice.match_at, if mine { "theirs" } else { "not theirs" });
+        mine
+    }
+
+    /// A turn's first voiceprint, while it goes on: a reading it began
+    /// over, in "mine" mode, stops once it's the user's voice.
+    fn voice_early(&mut self, print: &[f32]) {
+        if !self.voice.as_ref().is_some_and(|v| v.mine_pending && v.speech) || !self.voice_is_mine(Some(print)) {
+            return;
+        }
+        self.voice_stopped_by_mine();
+    }
+
+    /// The user's voice spoke over Flow's reading, in "mine" mode: it
+    /// stops as it would have at once in "always", and where it can't,
+    /// what was said goes nowhere.
+    fn voice_stopped_by_mine(&mut self) {
+        let Some(v) = self.voice.as_mut() else { return };
+        v.mine_pending = false;
+        let reading = v.speaking.is_some() || !v.to_say.is_empty();
+        self.voice_spoken_over();
+        if let Some(v) = self.voice.as_mut() {
+            let stopped = v.cut.is_some() || v.asking.as_ref().is_some_and(|a| a.spoken_over.is_some());
+            v.deaf = reading && !stopped;
+        }
+    }
+
+    /// A sentence read aloud as Flow learns the user's voice: kept where
+    /// it's long enough and like those before it; once there are enough,
+    /// their voiceprints are kept and the user told.
+    fn voice_learned(&mut self, text: &str, seconds: f32, voice: Option<Vec<f32>>) {
+        let Some(v) = self.voice.as_mut() else { return };
+        let Some(learning) = v.learning.as_mut() else { return };
+        // Nothing said in words, or no voiceprint (the voice model's
+        // trouble, which the strip says).
+        let Some(print) = voice.filter(|_| text.chars().any(char::is_alphanumeric)) else { return };
+        match listen::learn(&learning.prints, &print, seconds) {
+            listen::Learned::Short => learning.note = Some("voice.strip.learn_short"),
+            listen::Learned::Unlike if learning.unlike > 0 => *learning = Learning { note: Some("voice.strip.learn_over"), ..Learning::default() },
+            listen::Learned::Unlike => (learning.note, learning.unlike) = (Some("voice.strip.learn_unlike"), 1),
+            listen::Learned::Kept => {
+                learning.prints.push(print);
+                (learning.note, learning.unlike) = (None, 0);
+            }
+        }
+        log::debug!("learning the user's voice: {} of {} sentences", learning.prints.len(), listen::LEARN_SENTENCES);
+        if learning.prints.len() < listen::LEARN_SENTENCES {
+            return;
+        }
+        let print = listen::Voiceprint::new(std::mem::take(&mut learning.prints));
+        v.learning = None;
+        let path = listen::voiceprint_path();
+        let kept = listen::keep_voiceprint(&path, &print);
+        self.voice_learned = Some(print.prints.len());
+        if let Some(v) = self.voice.as_mut() {
+            v.print = Some(print);
+        }
+        match kept {
+            Ok(()) => self.show_toast(t("voice.learned")),
+            // Learned for now all the same.
+            Err(why) => {
+                log::warn!("couldn't keep the voiceprint at {}: {why}", path.display());
+                self.show_toast(tf("voice.error.keep_print", &[("error", &why)]));
+            }
+        }
+    }
+
+    /// Whether the user's voice is learned, and from how many sentences,
+    /// as Settings opens.
+    pub(super) fn see_voiceprint(&mut self) {
+        self.voice_learned = listen::read_voiceprint(&listen::voiceprint_path()).map(|print| print.prints.len());
+    }
+
+    /// Settings' Learn: Settings closes, voice mode comes on where it's
+    /// off, and Flow learns the user's voice afresh, the one kept staying
+    /// until the new one is.
+    pub(super) fn learn_voice(&mut self) {
+        self.close_settings();
+        if !self.voice_on() {
+            self.toggle_voice();
+        }
+        if let Some(v) = self.voice.as_mut().filter(|v| v.mode) {
+            v.learning = Some(Learning::default());
+        }
+        self.request_redraw();
+    }
+
+    /// Settings' Forget, pressed twice: the voiceprint kept is deleted.
+    pub(super) fn forget_voice(&mut self) {
+        if self.voice_learned.is_none() {
+            return;
+        }
+        if !self.voice_forget_at.is_some_and(|at| at.elapsed() < CONFIRM_WINDOW) {
+            self.voice_forget_at = Some(Instant::now());
+            self.show_toast(t("toast.voice_forget_again"));
+            return;
+        }
+        self.voice_forget_at = None;
+        match listen::forget_voiceprint(&listen::voiceprint_path()) {
+            Ok(()) => {
+                self.voice_learned = None;
+                if let Some(v) = self.voice.as_mut() {
+                    v.print = None;
+                }
+                self.show_toast(t("toast.voice_forgotten"));
+            }
+            Err(why) => self.show_toast(tf("toast.voice_not_forgotten", &[("error", &why)])),
+        }
+    }
+
+    /// `voice.listen` changed: the listen going on, if nobody's speaking,
+    /// is asked afresh, with voiceprints or without.
+    pub(super) fn voice_listen_changed(&mut self) {
+        if let Some(v) = self.voice.as_mut().filter(|v| v.asked.is_some() && !v.speech && !v.hearing && !v.holding) {
+            v.listener.say(listen::HOLD);
+            (v.asked, v.holding) = (None, true);
+        }
     }
 
     // ---- dictation --------------------------------------------------------
@@ -521,12 +711,17 @@ impl App {
     pub(super) fn on_voice(&mut self, from: u64, told: Told) {
         let Some(v) = self.voice.as_mut().filter(|v| v.number == from) else { return };
         match told {
-            Told::Ready { plays } => {
+            Told::Ready { plays, voices } => {
                 v.ready = true;
                 v.plays = plays;
+                v.voices = voices;
                 v.missing = None;
                 v.fetching = None;
             }
+            Told::Voices => {
+                (v.voices, v.fetching, v.fetching_voices, v.voices_trouble) = (true, None, false, None);
+            }
+            Told::Voice(print) => self.voice_early(&print),
             // Flow's speech played through flow-listen, ended; stopped by
             // Flow itself, nothing more to do.
             Told::Played { id, stopped, error } => {
@@ -562,7 +757,11 @@ impl App {
                 if on {
                     (v.sounded, v.silences) = (true, 0);
                 }
-                if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) && self.config.voice.listen == "name" {
+                if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) && v.asked_voices && v.learning.is_none() {
+                    // Only the user's voice: a reading stops once the voice
+                    // is theirs, so a TV doesn't stop it.
+                    v.mine_pending = v.speaking.is_some() || !v.to_say.is_empty();
+                } else if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) && self.config.voice.listen == "name" {
                     // By name: what's said is weighed once it's heard, so a
                     // TV doesn't stop the reading, nor Flow's own voice.
                     let question = v.speaking.as_ref().map(|(_, p, _)| p).or(v.to_say.front()).is_some_and(|p| p.question);
@@ -579,10 +778,30 @@ impl App {
                     }
                 }
             }
-            Told::Heard { text, language } => {
+            Told::Heard { text, language, seconds, voice } => {
                 if !text.is_empty() {
                     (v.sounded, v.silences) = (true, 0);
                 }
+                // Learning the user's voice: the sentence is for that alone.
+                if v.learning.is_some() && v.asked == Some(Purpose::Turn) && !v.deaf {
+                    (v.asked, v.hearing, v.over_pending, v.mine_pending) = (None, false, false, false);
+                    v.quiet_since = Instant::now();
+                    self.voice_learned(&text, seconds, voice);
+                    if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
+                        self.read_on(cut);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                // Only the user's voice: whose it is, before anything's done
+                // with it. Spoken over a reading too briefly for a first
+                // voiceprint, it stops the reading now.
+                let mine = self.voice_is_mine(voice.as_deref());
+                if mine && self.voice.as_ref().is_some_and(|v| v.mine_pending) {
+                    self.voice_stopped_by_mine();
+                }
+                let Some(v) = self.voice.as_mut() else { return };
+                v.mine_pending = false;
                 let purpose = v.asked.take();
                 let deaf = std::mem::take(&mut v.deaf);
                 let over = std::mem::take(&mut v.over_pending);
@@ -598,6 +817,12 @@ impl App {
                     // Held meanwhile: dropped.
                     None => {}
                     _ if text.is_empty() => {}
+                    Some(_) if !mine => {
+                        log::debug!("heard a voice that isn't the user's; dropped");
+                        if let Some(v) = self.voice.as_mut() {
+                            v.not_mine_at = Some(Instant::now());
+                        }
+                    }
                     Some(Purpose::Turn | Purpose::Answer) if deaf || blocked => log::debug!("heard while {}; dropped", if deaf { "Flow read" } else { "something else was in front" }),
                     Some(p @ (Purpose::Turn | Purpose::Answer)) if self.config.voice.listen == "name" => {
                         if let Some(said) = self.voice_called(&text, over) {
@@ -615,6 +840,16 @@ impl App {
                 if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
                     self.read_on(cut);
                 }
+            }
+            // The voice model wouldn't fetch or load: voice mode goes on,
+            // the strip saying so, and what's heard in "mine" mode, with no
+            // voiceprint, isn't taken for the user's.
+            Told::Error { kind, detail } if kind == "voices" || kind == "voices-fetch" => {
+                log::warn!("flow-listen: {kind}: {detail}");
+                if kind == "voices-fetch" {
+                    (v.fetching, v.fetching_voices) = (None, false);
+                }
+                v.voices_trouble = Some(if kind == "voices-fetch" { "voice.strip.fetch_voices_again" } else { "voice.strip.voices_failed" });
             }
             Told::Error { kind, detail } => {
                 log::warn!("flow-listen: {kind}: {detail}");
@@ -1110,6 +1345,14 @@ impl App {
             idle => idle.max(30),
         });
         let v = self.voice.as_mut()?;
+        // Only the user's voice, with none learned: Flow learns it first.
+        // Learning is for "mine" alone.
+        let mine = self.config.voice.listen == "mine";
+        if v.mode && mine && v.print.is_none() && v.learning.is_none() {
+            v.learning = Some(Learning::default());
+        } else if !mine {
+            v.learning = None;
+        }
         if let Dictation::Ending(since) = v.dictate {
             if now >= since + DICTATION_ENDING {
                 v.dictate = Dictation::Off;
@@ -1181,7 +1424,9 @@ impl App {
         let unused = (!v.mode).then_some(v.used + idle);
         // A piece waiting for the microphone to settle.
         let mic = v.mic_wait.map(|_| now + Duration::from_millis(50));
-        [due, quiet, answer, lock, ending, unused, mic, v.listen_after].into_iter().flatten().min()
+        // The strip's word on a voice left, until it goes.
+        let not_mine = v.not_mine_at.map(|at| at + NOT_MINE_SHOWN).filter(|at| *at > now);
+        [due, quiet, answer, lock, ending, unused, mic, v.listen_after, not_mine].into_iter().flatten().min()
     }
 
     /// Why voice stops on its own now, if it does: put away or minimized,
@@ -1217,6 +1462,7 @@ impl App {
         let Some((state, blocked)) = self.voice_now(false) else { return };
         let languages = listen::languages(&self.config.voice.languages, i18n::language(), &self.platform.languages());
         let device = self.config.voice.microphone.clone();
+        let voices = self.voice_weighs();
         let Some(v) = self.voice.as_mut() else { return };
         let mut want = listen::wants(state);
         // A turn being spoken, or one that stopped a reading, is heard to
@@ -1239,9 +1485,10 @@ impl App {
                 // What spoke over a reading goes unheard: the reading's left stopped.
                 v.cut = None;
             }
-            (None, Some(p)) if !v.holding && v.listen_after.is_none_or(|at| now >= at) && v.listener.say(&listen::listen(&languages, p, &device)) => {
+            (None, Some(p)) if !v.holding && v.listen_after.is_none_or(|at| now >= at) && v.listener.say(&listen::listen(&languages, p, &device, voices)) => {
                 v.listen_after = None;
                 v.asked = Some(p);
+                v.asked_voices = voices;
                 if p == Purpose::Turn {
                     v.quiet_since = now;
                 }
@@ -1266,6 +1513,7 @@ impl App {
             || self.ai.editing.is_some()
             || self.ai.model_pick.is_some();
         let over = self.spoken_over_may_stop();
+        let needs_voices = self.voice_needs_voices();
         let v = self.voice.as_ref()?;
         // While a reply's being read, a card that came meanwhile waits for
         // its question: the reply's listened over for a turn alone.
@@ -1274,7 +1522,9 @@ impl App {
             false => v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question),
         };
         let state = listen::Now {
-            ready: v.ready,
+            // Only the user's voice, without the voice model: nothing's
+            // listened to until it's fetched.
+            ready: v.ready && !needs_voices,
             mode: v.mode,
             dictating: v.dictating(),
             busy,
@@ -1311,10 +1561,15 @@ impl App {
         let mut sending = None;
         let busy = (self.ai.busy || self.tools.is_some()) && self.ai.awaiting.is_none();
         let by_name = self.config.voice.listen == "name";
+        let weighs = self.voice_weighs();
         let strip = if let (Some(bytes), None) = (v.missing, v.fetching) {
             tf("voice.strip.fetch", &[("size", &megabytes(bytes))])
+        } else if self.voice_needs_voices() && v.fetching.is_none() {
+            let key = if v.voices_trouble.is_some() { "voice.strip.fetch_voices_again" } else { "voice.strip.fetch_voices" };
+            tf(key, &[("size", &megabytes(listen::VOICE_MODEL_BYTES))])
         } else if let Some((done, of)) = v.fetching {
-            tf("voice.strip.fetching", &[("percent", &(done * 100).checked_div(of).unwrap_or(0))])
+            let key = if v.fetching_voices { "voice.strip.fetching_voices" } else { "voice.strip.fetching" };
+            tf(key, &[("percent", &(done * 100).checked_div(of).unwrap_or(0))])
         } else if !v.ready {
             t("voice.strip.starting").to_string()
         } else if let Some(ask) = v.asking.as_ref().filter(|a| !a.left) {
@@ -1330,6 +1585,13 @@ impl App {
         } else if v.speaking.is_some() {
             let over = v.asked == Some(Purpose::Turn) && self.spoken_over_may_stop();
             t(if over { "voice.strip.speaking_over" } else { "voice.strip.speaking" }).to_string()
+        } else if let Some(learning) = v.learning.as_ref().filter(|_| v.mode) {
+            let n = learning.prints.len() + 1;
+            let prompt = tf("voice.strip.learn", &[("n", &n), ("of", &listen::LEARN_SENTENCES), ("sentence", &t(&format!("voice.learn.{n}")))]);
+            match learning.note {
+                Some(note) => format!("{} {prompt}", t(note)),
+                None => prompt,
+            }
         } else if v.asked == Some(Purpose::Dictate) {
             t(if v.hearing { "voice.strip.hearing" } else { "voice.strip.dictating" }).to_string()
         } else if let Some(at) = v.heard.filter(|_| !v.kept) {
@@ -1346,10 +1608,16 @@ impl App {
             t("voice.strip.kept").to_string()
         } else if v.hearing {
             t("voice.strip.hearing").to_string()
+        } else if listening && weighs && v.voices_trouble == Some("voice.strip.voices_failed") {
+            t("voice.strip.voices_failed").to_string()
+        } else if listening && weighs && v.not_mine_at.is_some_and(|at| at.elapsed() < NOT_MINE_SHOWN) {
+            t("voice.strip.not_yours").to_string()
         } else if listening && busy {
             t("voice.strip.listening_working").to_string()
         } else if listening && by_name {
             t("voice.strip.by_name").to_string()
+        } else if listening && weighs {
+            t("voice.strip.mine").to_string()
         } else if listening {
             t("voice.strip.listening").to_string()
         } else if v.mode && self.config.voice.listen == "key" {
@@ -1367,7 +1635,7 @@ impl App {
             mode: v.mode,
             strip,
             level: listening.then_some(v.level),
-            fetch: v.missing.is_some() && v.fetching.is_none(),
+            fetch: self.voice_asks_fetch(),
             sending,
             spoken: v.heard.is_some() && !v.kept,
         })
