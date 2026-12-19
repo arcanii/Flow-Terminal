@@ -162,7 +162,8 @@ Notable settings:
     (`auto`, `en`, `ja`, `en,ja`, `any`; default `auto`), `voice.model`
     (`large-v3-turbo`, `small`; default `large-v3-turbo`),
     `voice.microphone` (a name `flow-listen --devices` lists; default
-    empty, the system's), `voice.read_aloud` (default true),
+    empty, the system's), `voice.read_aloud` (default true), `voice.listen` (`always`, `name`,
+    `key`; default `always`),
     `voice.interrupt` (speaking while a reply's read stops it; default
     true), `voice.english` (the voice English replies are read in, one of
     flow-say's English voices; default empty, flow-say's own),

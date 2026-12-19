@@ -326,9 +326,10 @@ fn keys_page() -> String {
 
 /// The keys the pages name (`{history}`) that are Flow's keys, and their
 /// names in `keys::TABLE`: shown as they're bound.
-const BOUND: [(&str, &str); 31] = [
+const BOUND: [(&str, &str); 32] = [
     ("voice_mode", "voice_mode"),
     ("dictate", "dictate"),
+    ("hold_to_talk", "hold_to_talk"),
     ("help", "help"),
     ("history", "search_history"),
     ("find", "find"),

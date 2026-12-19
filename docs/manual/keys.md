@@ -50,6 +50,7 @@ they're bound.
 | `Ctrl+Shift+E` | `⇧⌘E` | Efficient mode on or off (also **🌱e-mode** in the title bar) |
 | none at first ([Keys](settings.md)) | none at first ([Keys](settings.md)) | [Voice mode](voice.md) on or off: talk with the assistant and hear its replies (also **Talk** beside Attach, `/talk`, and the title bar's **🎙** pill) |
 | none at first ([Keys](settings.md)) | none at first ([Keys](settings.md)) | Held, [dictation](voice.md#dictation): what you say goes at the assistant's input's caret, never sent (also `/dictate`) |
+| none at first ([Keys](settings.md)) | none at first ([Keys](settings.md)) | Held, **Hold to Talk**: voice mode listens while it's held, where Settings' Listen is While a key is held, and it stops a reading ([voice mode](voice.md#a-tv-or-others-talking)) |
 | none at first ([Keys](settings.md)) | none at first, **Window → Float on Top** | Keep Flow's window on top of every other, or not (also **on-top** in the title bar, and Settings' **Always on top**) |
 | `Ctrl+Alt+Shift+R` (Windows), `Ctrl+Alt+Shift+V` (Linux) | `⇧⌘R` | [Record the terminal](terminal.md#recording-the-terminal) to an animated WebP, and stop (also the clock in the title bar while it runs) |
 | `Ctrl+Shift+B` | `⇧⌘B` | Restart the tab in front: its shell ends and starts again in its place, with its theme, the other tabs left as they are (asking first while a program runs in it); Settings' **Restart** restarts all of Flow |

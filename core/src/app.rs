@@ -2812,6 +2812,8 @@ impl App {
             // From the palette: a turn's words. Its key, held, is `dictate`'s
             // own (`on_key`).
             Command::Dictate => self.dictate(None),
+            // Held, not chosen: on_key takes it.
+            Command::HoldToTalk => {}
             Command::Record => self.toggle_recording(),
             Command::SaveTheme => self.ask_theme_name(),
             Command::ToggleAssistant => self.toggle_ai(),
@@ -3447,10 +3449,17 @@ impl App {
             return;
         }
 
-        // Dictation's key listens while it's held, until it's let go.
+        // Dictation's key listens while it's held, until it's let go, and
+        // so does Hold to Talk's.
         if action == Some(crate::keys::Action::Command(Command::Dictate)) {
             if !event.repeat {
                 self.dictate(Some(event.physical_key));
+            }
+            return;
+        }
+        if action == Some(crate::keys::Action::Command(Command::HoldToTalk)) {
+            if !event.repeat {
+                self.hold_to_talk(event.physical_key);
             }
             return;
         }
@@ -10074,6 +10083,11 @@ impl App {
                 };
             }
             SettingId::VoiceReadAloud => self.config.voice.read_aloud = flip(self.config.voice.read_aloud),
+            SettingId::VoiceListen => {
+                if let Some(&mode) = crate::voice::LISTEN_MODES.get(pick) {
+                    self.config.voice.listen = mode.to_string();
+                }
+            }
             SettingId::VoiceInterrupt => self.config.voice.interrupt = flip(self.config.voice.interrupt),
             SettingId::VoiceOf(i) => {
                 if let Some(language) = crate::voice::SPOKEN.get(i as usize) {

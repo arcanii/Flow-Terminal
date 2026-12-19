@@ -133,6 +133,8 @@ pub enum Command {
     /// Dictation: words heard put at the assistant's input's caret, never
     /// sent; while its key is held, or for one turn.
     Dictate,
+    /// Voice mode listens while its key is held (`voice.listen` "key").
+    HoldToTalk,
     /// Start recording the terminal, or stop the recording under way.
     Record,
     /// Save as theme…: name what's worn now and keep it beside the

@@ -97,6 +97,20 @@ those speakers: a toast names them, and Esc still stops the reading
 there. Turning voice mode off and on tries again, and headphones plugged
 in later are listened over again. **Speak to interrupt** turns it off.
 
+### A TV, or others talking
+
+Whisper hears every voice in the room, a TV's too. Settings' **Listen**
+tells Flow what's meant for it:
+- **Always**, at first: everything you say.
+- **When called by name**: only what begins with "Flow": "Flow, what's
+  in my home folder?", "Hey Flow, run the tests." Say "Flow" alone and
+  what you say next, within 10 seconds, needs no name. A card is answered
+  "Flow, yes" or "Flow, no". Only Flow's name stops a reading, so neither
+  a TV nor Flow's own voice through the speakers does.
+- **While a key is held**: Flow listens only while you hold **Hold to
+  Talk**'s key, which you give it in Settings' **Keys**. Pressing it also
+  stops any reading, so it works on speakers too.
+
 ### Another voice
 
 Ask the assistant: "can you change your voice?", "could you sound like a
@@ -193,6 +207,7 @@ Settings' **Voice** section, after the Assistant's (`[voice]` in
 | Model | `voice.model` | `large-v3-turbo` (574 MB), or `small` (264 MB), quicker on a slow computer and less accurate. |
 | Microphone | `voice.microphone` | A microphone by its name, as `flow-listen --devices` lists them; empty, the system's default. |
 | Read replies aloud | `voice.read_aloud` | On at first. |
+| Listen | `voice.listen` | `always` (at first), `name` (only turns that begin with "Flow"), or `key` (only while Hold to Talk's key is held). |
 | Speak to interrupt | `voice.interrupt` | Speaking while a reply's read stops it, and a card's question can be answered as it's asked (needs headphones). On at first. |
 | English voice | `voice.english` | The voice a reply in English is read in: empty (at first) for flow-say's own, else any of flow-say's voices (`af_heart`, `bm_george`, `ff_siwis`, …; `flow-say -v '?'` lists them), another language's reading English with its accent. The assistant changes it when you ask. |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`, `voice.portuguese`, `voice.hindi` | The voice a reply in that language is read in (`zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`, `hf_alpha` at first), any of flow-say's. |

@@ -37,6 +37,11 @@ pub const IDLE: [u64; 5] = [0, 60, 120, 300, 600];
 pub const DICTATION_KEPT: u64 = 120;
 pub const LANGUAGES: [&str; 5] = ["auto", "en", "ja", "en,ja", ANY_LANGUAGE];
 
+/// `voice.listen`'s choices: always; only turns that call Flow by name
+/// (`called`), for a room with a TV or other people talking; or only
+/// while Hold to Talk's key is held.
+pub const LISTEN_MODES: [&str; 3] = ["always", "name", "key"];
+
 /// `voice.languages`' choice of every language Whisper knows: flow-listen
 /// takes no list as that.
 pub const ANY_LANGUAGE: &str = "any";
@@ -686,6 +691,53 @@ fn whole_turn_is(heard: &str, words: &[&str]) -> bool {
     !spaced.is_empty() && words.iter().any(|w| *w == spaced || w.replace(' ', "") == squashed)
 }
 
+// ---- calling Flow by name -----------------------------------------------
+
+/// How Whisper writes Flow's name at a turn's start, and the words that
+/// may come before it.
+const NAMES: [&str; 3] = ["flow", "flo", "floe"];
+const BEFORE_NAME: [&str; 5] = ["hey", "hi", "ok", "okay", "oh"];
+const NAMES_JAPANESE: [&str; 4] = ["フロー", "フロウ", "ふろー", "ふろう"];
+
+/// A turn that calls Flow by name, as `voice.listen` "name" takes it: what
+/// follows the name ("Flow, what's in my home folder?" gives "what's in
+/// my home folder?"; "Hey Flow." gives ""), or none where the turn
+/// doesn't begin with it ("Flowers…", "The flow is…", "Flow's tabs").
+pub fn called(heard: &str) -> Option<&str> {
+    let text = heard.trim_start_matches(|c: char| !c.is_alphanumeric());
+    fn rest(from: &str) -> &str {
+        from.trim_start_matches(|c: char| !c.is_alphanumeric()).trim_end()
+    }
+    for name in NAMES_JAPANESE {
+        if let Some(after) = text.strip_prefix(name) {
+            return Some(rest(after));
+        }
+    }
+    // Its first words, each with where it ends.
+    let mut words = Vec::new();
+    let mut start = None;
+    for (at, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+        let in_word = c.is_alphanumeric() || c == '\'' || c == '’';
+        match (start, in_word) {
+            (None, true) => start = Some(at),
+            (Some(from), false) => {
+                words.push((text[from..at].to_lowercase(), at));
+                start = None;
+                if words.len() == 2 {
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let is_name = |w: &str| NAMES.contains(&w);
+    match words.as_slice() {
+        [(first, end), ..] if is_name(first) => Some(rest(&text[*end..])),
+        [(first, _), (second, end), ..] if BEFORE_NAME.contains(&first.as_str()) && is_name(second) => Some(rest(&text[*end..])),
+        _ => None,
+    }
+}
+
 // ---- speaking over Flow -------------------------------------------------
 
 /// What's said only to stop Flow reading, English and Japanese: the whole
@@ -876,6 +928,10 @@ pub struct Now {
     /// The user kept the words heard, or is typing: held until the input's
     /// sent or emptied.
     pub held: bool,
+    /// `voice.listen` is "key", and whether Hold to Talk's key is held (or
+    /// was just let go, its turn still being heard).
+    pub key_mode: bool,
+    pub key_held: bool,
 }
 
 /// Whether the microphone should be open, and for what. In voice mode it
@@ -893,6 +949,10 @@ pub fn wants(now: Now) -> Option<Purpose> {
     if now.mode {
         if now.dictating && !now.speaking {
             return Some(Purpose::Dictate);
+        }
+        // Hold to Talk: only while its key is held.
+        if now.key_mode && !now.key_held {
+            return None;
         }
         if now.card && (now.card_asked || (now.speaking && now.over)) {
             return Some(Purpose::Answer);
@@ -1266,6 +1326,35 @@ mod tests {
         assert_eq!(wants(Now { card: true, card_asked: true, ..on }), Some(Purpose::Answer));
         assert_eq!(wants(Now { card: true, speaking: true, over: true, ..on }), Some(Purpose::Answer));
         assert_eq!(wants(Now { dictating: true, ..on }), Some(Purpose::Dictate));
+    }
+
+    #[test]
+    fn hold_to_talk_listens_only_while_its_key_is_held() {
+        let held = Now { ready: true, mode: true, key_mode: true, key_held: true, ..Now::default() };
+        assert_eq!(wants(held), Some(Purpose::Turn));
+        assert_eq!(wants(Now { card: true, card_asked: true, ..held }), Some(Purpose::Answer));
+        assert_eq!(wants(Now { key_held: false, ..held }), None);
+        assert_eq!(wants(Now { key_held: false, dictating: true, ..held }), Some(Purpose::Dictate));
+    }
+
+    #[test]
+    fn a_turn_calls_flow_by_its_name_at_its_start_alone() {
+        for (heard, rest) in [
+            ("Flow, what's in my home folder?", "what's in my home folder?"),
+            ("flow open a new tab", "open a new tab"),
+            ("Hey Flow.", ""),
+            ("Hey, Flow, run the tests.", "run the tests."),
+            ("OK Flo, stop.", "stop."),
+            ("Floe, yes.", "yes."),
+            ("Flow.", ""),
+            ("フロー、ホームフォルダには何がある？", "ホームフォルダには何がある？"),
+            ("フロウ はい", "はい"),
+        ] {
+            assert_eq!(called(heard), Some(rest), "{heard}");
+        }
+        for heard in ["Flowers are nice.", "The flow is broken.", "Flow's tabs are open.", "And then we flow on.", "Hey there.", "", "Overflow."] {
+            assert_eq!(called(heard), None, "{heard}");
+        }
     }
 
     #[test]

@@ -175,6 +175,7 @@ pub enum SettingId {
     VoiceModel,
     VoiceMicrophone,
     VoiceReadAloud,
+    VoiceListen,
     VoiceInterrupt,
     /// The voice replies in a language are read in: its place in
     /// `voice::SPOKEN`.
@@ -2366,6 +2367,7 @@ pub fn config_key(id: SettingId) -> Option<String> {
         VoiceModel => concat!("voice", ".model"),
         VoiceMicrophone => concat!("voice", ".microphone"),
         VoiceReadAloud => concat!("voice", ".read_aloud"),
+        VoiceListen => concat!("voice", ".listen"),
         VoiceInterrupt => concat!("voice", ".interrupt"),
         VoiceOf(i) => return crate::voice::SPOKEN.get(i as usize).map(|s| format!("voice.{}", s.key)),
         // Put together, so the words' test doesn't take it for one of
@@ -2943,6 +2945,10 @@ fn voice_rows(cfg: &Config, microphones: &[String]) -> Vec<Entry> {
         row(SettingId::VoiceModel, "voice_model", words("voice_model", "hint"), choice("voice_model", &crate::voice::MODELS, &voice.model)),
         row(SettingId::VoiceMicrophone, "voice_microphone", words("voice_microphone", "hint"), microphone),
         row(SettingId::VoiceReadAloud, "voice_read_aloud", words("voice_read_aloud", "hint"), Control::Toggle(voice.read_aloud)),
+        row(SettingId::VoiceListen, "voice_listen", words("voice_listen", "hint"), {
+            let index = crate::voice::LISTEN_MODES.iter().position(|m| *m == voice.listen).unwrap_or(0);
+            Control::Choice { options: crate::voice::LISTEN_MODES.iter().map(|m| words("voice_listen", m).to_string()).collect(), index }
+        }),
         row(SettingId::VoiceInterrupt, "voice_interrupt", words("voice_interrupt", "hint"), Control::Toggle(voice.interrupt)),
     ]
     .into_iter()

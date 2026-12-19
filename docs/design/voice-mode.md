@@ -167,6 +167,35 @@ Words put at the input's caret, never sent, with voice mode on or off.
 - **After** the reading, Flow listens again. **Esc stops the speech**
   (and what waits to be read), first of anything Esc does in the panel.
 
+## A TV, or others talking
+
+Asked for by the user on 2026-12-19: a TV, or anyone else talking, was
+heard as the user. Noise suppression doesn't help, a TV being speech, so
+`voice.listen` (Settings' Listen, `voice::LISTEN_MODES`) says what's
+meant for Flow:
+
+- **Always** (at first): every turn, as above.
+- **When called by name** ("name"): a turn counts only where it begins
+  with Flow's name (`voice::called`: "Flow", "Flo" or "Floe" as Whisper
+  writes it, after "hey", "hi", "ok" or "okay" or not, or "フロー" or
+  "フロウ", a word of its own, so not "Flowers" or "Flow's"), the name
+  taken off; the name said alone ("Flow.") lets the next turn within
+  `CALLED_FOR`, 10 s, go without one (`Voice::called_at`). Anything else
+  is dropped (`App::voice_called`), card answers too ("Flow, yes", the
+  strip says, `voice.strip.answer_named`). Speech no longer stops a
+  reading as it begins: a turn begun over a reply (`Voice::over_pending`)
+  stops it once it's heard calling Flow, so neither a TV nor Flow's own
+  voice through the speakers stops it, and a card's question isn't
+  answered as it's read.
+- **While a key is held** ("key"): `Command::HoldToTalk` (Hold to Talk,
+  no key at first, set in Keys; caught in `on_key` as dictation's key
+  is) opens the microphone while it's held (`Voice::talk`, `Talk`,
+  `Now::key_mode`, `key_held`), its turn heard to its end once it's let
+  go (`TALK_ENDING`, 1.5 s with nobody speaking). Pressed in any mode,
+  it turns voice mode on and stops a reply being read, so on speakers
+  Flow never hears itself over what's said. The strip says the key, or
+  that it has none.
+
 ## Speaking over a reply
 
 Asked for by the user on 2026-12-19, after trying voice mode: speaking
@@ -455,6 +484,7 @@ under `[voice]` (`config::VoiceConfig`):
 | Model | `voice.model` | Whisper large-v3-turbo (574 MB), Whisper small (264 MB) |
 | Microphone | `voice.microphone` | the system's default, then each `flow-listen --devices` lists, read as Settings opens on a `flow-voice-devices` thread |
 | Read replies aloud | `voice.read_aloud` | on |
+| Listen | `voice.listen` | Always (at first), When called by name, While a key is held |
 | Speak to interrupt | `voice.interrupt` | on |
 | English voice | `voice.english` | flow-say's own (empty, at first), then its 28 English voices |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, … | every voice, the language's own first |

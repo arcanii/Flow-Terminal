@@ -116,6 +116,10 @@ pub struct VoiceConfig {
     pub microphone: String,
     /// The assistant's replies read aloud by flow-say.
     pub read_aloud: bool,
+    /// When voice mode hears a turn (`voice::LISTEN_MODES`): "always";
+    /// "name", only one that begins by calling Flow; "key", only while
+    /// Hold to Talk's key is held.
+    pub listen: String,
     /// Speaking while a reply's read stops the reading, the microphone
     /// open meanwhile (an output Flow hears itself through left out).
     pub interrupt: bool,
@@ -146,6 +150,7 @@ impl Default for VoiceConfig {
             model: "large-v3-turbo".into(),
             microphone: String::new(),
             read_aloud: true,
+            listen: "always".into(),
             interrupt: true,
             japanese: "jf_alpha".into(),
             english: String::new(),

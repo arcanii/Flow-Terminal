@@ -3692,7 +3692,9 @@ just read (`just_read`, `without_echo`), two strikes an output
 (`ECHO_STRIKES`, cleared as voice mode comes on), a reading begun only
 once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'
 switch, `voice_now`), a working microphone's silence listened through
-(`SILENCES`), the microphone open from Talk until it's turned off
+(`SILENCES`), `voice.listen` (always, by name: `voice::called`,
+`voice_called`, `over_pending`; or while Hold to Talk's key is held:
+`Command::HoldToTalk`, `Talk`, `Now::key_mode`), the microphone open from Talk until it's turned off
 (`voice::wants`; what's heard dropped while Flow reads where speaking
 can't stop it, `Voice::deaf`, or something voice mustn't answer is in
 front; `voice.idle` 0, never, at first), dictation (`/dictate`, `Command::Dictate` held, its release

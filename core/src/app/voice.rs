@@ -40,6 +40,12 @@ const SILENCES: u8 = 3;
 /// like Flow's once (on headphones, which can't echo) doesn't end it.
 const ECHO_STRIKES: u8 = 2;
 
+/// How long Hold to Talk's key, let go, keeps listening for speech that
+/// hasn't begun or ended yet; and how long a call of Flow's name alone
+/// lets the next turn go without one.
+const TALK_ENDING: Duration = Duration::from_millis(1500);
+const CALLED_FOR: Duration = Duration::from_secs(10);
+
 /// How long dictation's key, let go during a turn, waits for that turn's
 /// words before it gives up on them.
 const DICTATION_ENDING: Duration = Duration::from_secs(10);
@@ -100,6 +106,14 @@ pub(super) struct Voice {
     sounded: bool,
     silences: u8,
     listen_after: Option<Instant>,
+    talk: Talk,
+    /// When Flow was last called by its name alone ("Flow."), in
+    /// `voice.listen` "name": the next turn, within `CALLED_FOR`, needs no
+    /// name of its own.
+    called_at: Option<Instant>,
+    /// The turn being heard began as Flow read a reply, in "name" mode,
+    /// where only its name stops the reading, once heard.
+    over_pending: bool,
     /// The turn being heard began as Flow read where speaking can't stop
     /// it (an output it hears itself through, Speak to interrupt off, a
     /// high-risk card's question): what it says goes nowhere, since it may
@@ -159,6 +173,16 @@ pub(super) struct Ask {
     /// Spoken over as its question was read: what Flow had read of it, to
     /// tell the answer from its echo.
     spoken_over: Option<String>,
+}
+
+/// Hold to Talk's key (`voice.listen` "key").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Talk {
+    Up,
+    Held(PhysicalKey),
+    /// Let go: the turn it began is still heard, until `TALK_ENDING` with
+    /// nobody speaking or `DICTATION_ENDING` in all.
+    Ending(Instant),
 }
 
 /// Dictation, as asked for.
@@ -267,6 +291,9 @@ impl App {
             sounded: false,
             silences: 0,
             listen_after: None,
+            talk: Talk::Up,
+            called_at: None,
+            over_pending: false,
             deaf: false,
             output: None,
             cut: None,
@@ -436,7 +463,29 @@ impl App {
 
     /// A key let go: dictation's ends, a turn already begun heard to its
     /// end first.
+    /// Hold to Talk's key pressed: voice mode comes on where it's off, a
+    /// reply being read stops (so on speakers Flow never hears itself over
+    /// what's said), and in "key" mode the microphone listens until it's
+    /// let go.
+    pub(super) fn hold_to_talk(&mut self, key: PhysicalKey) {
+        if !self.voice_on() {
+            self.start_voice();
+        }
+        let Some(v) = self.voice.as_mut() else { return };
+        v.to_say.retain(|p| p.question);
+        if v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question) {
+            v.speaking = None;
+        }
+        v.cut = None;
+        v.talk = Talk::Held(key);
+        self.request_redraw();
+    }
+
     pub(super) fn key_released(&mut self, key: PhysicalKey) {
+        if let Some(v) = self.voice.as_mut().filter(|v| v.talk == Talk::Held(key)) {
+            v.talk = Talk::Ending(Instant::now());
+            self.request_redraw();
+        }
         let Some(v) = self.voice.as_mut() else { return };
         if v.dictate == Dictation::Held(key) {
             v.dictate = if v.speech || v.hearing { Dictation::Ending(Instant::now()) } else { Dictation::Off };
@@ -501,7 +550,14 @@ impl App {
                 if on {
                     (v.sounded, v.silences) = (true, 0);
                 }
-                if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) {
+                if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) && self.config.voice.listen == "name" {
+                    // By name: what's said is weighed once it's heard, so a
+                    // TV doesn't stop the reading, nor Flow's own voice.
+                    let question = v.speaking.as_ref().map(|(_, p, _)| p).or(v.to_say.front()).is_some_and(|p| p.question);
+                    let reading = v.speaking.is_some() || !v.to_say.is_empty();
+                    v.over_pending = reading && !question;
+                    v.deaf = reading && question;
+                } else if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) {
                     let reading = v.speaking.is_some() || !v.to_say.is_empty();
                     self.voice_spoken_over();
                     // Not stopped by it: what's said goes nowhere.
@@ -517,6 +573,10 @@ impl App {
                 }
                 let purpose = v.asked.take();
                 let deaf = std::mem::take(&mut v.deaf);
+                let over = std::mem::take(&mut v.over_pending);
+                if let Talk::Ending(_) = v.talk {
+                    v.talk = Talk::Up;
+                }
                 v.hearing = false;
                 v.quiet_since = Instant::now();
                 log::debug!("heard {} characters in {language} for {purpose:?}", text.chars().count());
@@ -527,6 +587,14 @@ impl App {
                     None => {}
                     _ if text.is_empty() => {}
                     Some(Purpose::Turn | Purpose::Answer) if deaf || blocked => log::debug!("heard while {}; dropped", if deaf { "Flow read" } else { "something else was in front" }),
+                    Some(p @ (Purpose::Turn | Purpose::Answer)) if self.config.voice.listen == "name" => {
+                        if let Some(said) = self.voice_called(&text, over) {
+                            match p {
+                                Purpose::Answer => self.voice_answered(&said),
+                                _ => self.voice_heard(&said),
+                            }
+                        }
+                    }
                     Some(Purpose::Answer) => self.voice_answered(&text),
                     Some(Purpose::Dictate) => self.dictated(&text),
                     Some(Purpose::Turn) => self.voice_heard(&text),
@@ -554,6 +622,37 @@ impl App {
             Told::Ended => self.stop_voice(Some("voice.error.ended")),
         }
         self.request_redraw();
+    }
+
+    /// A turn heard in "name" mode: what it says after Flow's name, or the
+    /// whole of it within `CALLED_FOR` of the name said alone; none where
+    /// it wasn't for Flow, or was the name alone. Called while Flow read a
+    /// reply (`over`), the reading stops, as it would have at once.
+    fn voice_called(&mut self, text: &str, over: bool) -> Option<String> {
+        let v = self.voice.as_mut()?;
+        let said = match listen::called(text) {
+            Some("") => {
+                v.called_at = Some(Instant::now());
+                log::debug!("called by name");
+                None
+            }
+            Some(rest) => Some(rest.to_string()),
+            None if v.called_at.is_some_and(|at| at.elapsed() < CALLED_FOR) => Some(text.to_string()),
+            None => {
+                log::debug!("heard a turn not for Flow; dropped");
+                return None;
+            }
+        };
+        if said.is_some() {
+            v.called_at = None;
+        }
+        if over || said.is_none() && v.called_at.is_some() {
+            v.to_say.retain(|p| p.question);
+            if v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question) {
+                v.speaking = None;
+            }
+        }
+        said
     }
 
     /// A turn's words, heard: into the input, after what's there, sent
@@ -994,6 +1093,12 @@ impl App {
                 v.dictate = Dictation::Off;
             }
         }
+        if let Talk::Ending(since) = v.talk {
+            let quiet = !v.speech && !v.hearing && now >= since + TALK_ENDING;
+            if quiet || now >= since + DICTATION_ENDING {
+                v.talk = Talk::Up;
+            }
+        }
         if !v.mode && !v.dictating() && now >= v.used + idle {
             self.stop_voice(None);
             return None;
@@ -1157,6 +1262,8 @@ impl App {
             card_asked: v.asking.as_ref().is_some_and(|a| a.read.is_some() && !a.left),
             blocked,
             held: v.kept,
+            key_mode: self.config.voice.listen == "key",
+            key_held: v.talk != Talk::Up,
         };
         Some((state, blocked))
     }
@@ -1181,6 +1288,7 @@ impl App {
         let send_after = self.config.voice.send_after;
         let mut sending = None;
         let busy = (self.ai.busy || self.tools.is_some()) && self.ai.awaiting.is_none();
+        let by_name = self.config.voice.listen == "name";
         let strip = if let (Some(bytes), None) = (v.missing, v.fetching) {
             tf("voice.strip.fetch", &[("size", &megabytes(bytes))])
         } else if let Some((done, of)) = v.fetching {
@@ -1188,7 +1296,9 @@ impl App {
         } else if !v.ready {
             t("voice.strip.starting").to_string()
         } else if let Some(ask) = v.asking.as_ref().filter(|a| !a.left) {
-            if ask.read.is_some() && listening {
+            if ask.read.is_some() && listening && by_name {
+                tf("voice.strip.answer_named", &[("question", &ask.words)])
+            } else if ask.read.is_some() && listening {
                 tf("voice.strip.answer", &[("question", &ask.words)])
             } else {
                 ask.words.clone()
@@ -1216,8 +1326,15 @@ impl App {
             t("voice.strip.hearing").to_string()
         } else if listening && busy {
             t("voice.strip.listening_working").to_string()
+        } else if listening && by_name {
+            t("voice.strip.by_name").to_string()
         } else if listening {
             t("voice.strip.listening").to_string()
+        } else if v.mode && self.config.voice.listen == "key" {
+            match crate::keys::bound().chords(Command::HoldToTalk).first() {
+                Some(_) => tf("voice.strip.hold_key", &[("key", &crate::keys::label(Command::HoldToTalk))]),
+                None => t("voice.strip.no_key").to_string(),
+            }
         } else if busy {
             t("voice.strip.waiting").to_string()
         } else {
