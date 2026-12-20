@@ -33,7 +33,7 @@ license = "MIT"
 # 0.1.46.DEV, so it adds 2000, which keeps its builds above those of every
 # release before it.
 [workspace.metadata.flow]
-patch = 2
+patch = 3
 dev = false
 flowapp = "0.2.2"
 build_offset = 2000
