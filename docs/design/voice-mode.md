@@ -64,7 +64,12 @@ everything that decides without a window (tested alone);
   `UserEvent::Voice(voice::Told)`, standard error to the log. No tab and
   no shell: it's Flow's child, as an MCP server's program is
   (`mcp::client`'s stdio). Voice mode ending closes its standard input,
-  which ends it; it's killed if it hasn't ended a second later.
+  which ends it; it's killed if it hasn't ended a second later. On
+  Windows it, flow-say and `--devices` start with no window of their own
+  (`voice::command`, `CREATE_NO_WINDOW`): a release Flow has no console
+  to lend them, so Windows would open one for each, a black window as
+  voice mode came on and one for each piece read, as Flow's MCP client
+  already knew (2026-12-20).
 - **What Flow says** (`voice::Ask`, a JSON line each, at most 64 KiB):
   `{"listen": {"languages": [...], "for": "turn" | "answer", "device":
   "…", "voices": true}}`, `{"hold": true}`, `{"fetch": true}`, and

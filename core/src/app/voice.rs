@@ -1716,7 +1716,7 @@ impl App {
         }
         let waker = self.waker.clone();
         let ask = move || {
-            let listed = std::process::Command::new(&program).arg("--devices").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+            let listed = listen::command(&program).arg("--devices").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
             let names = match listed {
                 Ok(out) if out.status.success() => microphones(&String::from_utf8_lossy(&out.stdout)),
                 _ => Vec::new(),

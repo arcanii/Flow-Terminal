@@ -1226,6 +1226,23 @@ pub fn installed(app: &str, root: &Path) -> Option<PathBuf> {
     program.is_file().then_some(program)
 }
 
+/// `program` to run with no window of its own. Both are console programs,
+/// and Flow on Windows has no console to lend them (a release build is a
+/// window's program), so Windows would open one for each: a black window
+/// for flow-listen as voice mode comes on, and one for each piece flow-say
+/// reads. Their output is piped to Flow anyway.
+pub fn command(program: &Path) -> Command {
+    #[allow(unused_mut)]
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// flow-listen serving Flow (`--serve`): its standard input for Flow's
 /// lines, its standard output read on a thread of its own.
 pub struct Listener {
@@ -1255,7 +1272,7 @@ impl Listener {
     /// Starts `program` serving, with Whisper's `model`, each line it tells
     /// handed to `told` on a `flow-voice` thread, then [`Told::Ended`].
     pub fn start(program: &Path, model: &str, told: impl Fn(Told) + Send + 'static) -> std::io::Result<Self> {
-        let mut command = Command::new(program);
+        let mut command = command(program);
         command.arg("--serve");
         if model != MODELS[0] {
             command.args(["--model", model]);
@@ -1381,7 +1398,7 @@ pub const STOP: &str = r#"{"stop":true}"#;
 /// then `lines` asks flow-listen to play it as `id`, whose `played` ends
 /// it; `failed` is told where flow-say couldn't, unless it was stopped.
 pub fn speak_through(program: &Path, voice: Option<&str>, text: &str, wav: PathBuf, id: u64, lines: Lines, failed: impl FnOnce(String) + Send + 'static) -> std::io::Result<Speaker> {
-    let mut command = Command::new(program);
+    let mut command = command(program);
     if let Some(voice) = voice {
         command.args(["-v", voice]);
     }
@@ -1442,7 +1459,7 @@ pub fn speak_through(program: &Path, voice: Option<&str>, text: &str, wav: PathB
 /// given), its text on standard input; `done` is told once it ends, whether
 /// it ended well, unless it was stopped.
 pub fn speak(program: &Path, voice: Option<&str>, text: &str, done: impl FnOnce(Result<(), String>) + Send + 'static) -> std::io::Result<Speaker> {
-    let mut command = Command::new(program);
+    let mut command = command(program);
     if let Some(voice) = voice {
         command.args(["-v", voice]);
     }

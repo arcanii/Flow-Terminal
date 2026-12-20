@@ -3664,7 +3664,9 @@ Flow speaks, or something voice mustn't answer is in front). It runs
 the programs too: `Listener` (flow-listen kept as Flow's child, its
 lines on a `flow-voice` thread as `UserEvent::Voice`, numbered so a
 stopped one can't speak for the next) and `speak` (`flow-say -f -`, a
-piece at a time, `UserEvent::VoiceSaid`). `core/src/app/voice.rs` is
+piece at a time, `UserEvent::VoiceSaid`), each started by
+`voice::command`, with no console window of its own on Windows.
+`core/src/app/voice.rs` is
 the window's side (`App::voice`, a `Voice`, in the window it hears for,
 `voice_window`): `toggle_voice` (Talk, `Hit::Talk`, `/talk`,
 `Command::VoiceMode`, no key at first), the model's question
