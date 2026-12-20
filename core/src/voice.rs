@@ -996,6 +996,16 @@ impl Asking {
         Self { high, yeses: 0, reminded: false }
     }
 
+    /// Whether what Flow asks now may be answered as it's read (where Speak
+    /// to interrupt lets it): any card's question, but a high-risk one's
+    /// only before its first yes, so "Are you really sure?" is heard to its
+    /// end and the second yes is a turn of its own after it. A yes said
+    /// over a high-risk card's question counting as its first was asked
+    /// for on 2026-12-20.
+    pub fn answered_as_asked(&self) -> bool {
+        !self.high || self.yeses == 0
+    }
+
     /// What comes after `answer` (none for anything else, or nothing heard).
     pub fn heard(&mut self, answer: Option<bool>) -> Next {
         match answer {
@@ -1033,9 +1043,9 @@ pub struct Now {
     /// Flow is speaking, or has something waiting to be read.
     pub speaking: bool,
     /// What Flow is reading may be spoken over (`voice.interrupt`): a
-    /// reply, or a card's question that isn't high risk, through an output
-    /// it hasn't heard itself in. A card's question so is answered as it's
-    /// read.
+    /// reply, or a card's question (a high-risk one's before its first
+    /// yes, `Asking::answered_as_asked`), through an output it hasn't heard
+    /// itself in. A card's question so is answered as it's read.
     pub over: bool,
     /// A card waits for the user.
     pub card: bool,
@@ -1781,6 +1791,22 @@ mod tests {
         assert_eq!(asking.heard(Some(false)), Next::Skip);
         let mut asking = Asking::new(false);
         assert_eq!(asking.heard(Some(true)), Next::Run);
+    }
+
+    #[test]
+    fn a_high_risk_cards_first_yes_may_come_as_its_asked_and_its_second_only_after() {
+        let mut asking = Asking::new(true);
+        assert!(asking.answered_as_asked());
+        assert_eq!(asking.heard(answer("what?")), Next::Remind);
+        assert!(asking.answered_as_asked());
+        assert_eq!(asking.heard(Some(true)), Next::Again);
+        // "Are you really sure?" is heard to its end.
+        assert!(!asking.answered_as_asked());
+        assert_eq!(asking.heard(Some(true)), Next::Run);
+        let mut asking = Asking::new(false);
+        assert!(asking.answered_as_asked());
+        assert_eq!(asking.heard(None), Next::Remind);
+        assert!(asking.answered_as_asked());
     }
 
     #[test]

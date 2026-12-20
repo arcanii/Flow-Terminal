@@ -333,8 +333,8 @@ the next turn.
   so the end of a reply on the speakers is never sent as the user's
   message.
 - **Where speaking can't stop it** (Speak to interrupt off, an output
-  with `ECHO_STRIKES`, a high-risk card's question), the microphone's
-  still open, and a turn begun as Flow reads goes nowhere
+  with `ECHO_STRIKES`, a high-risk card's "Are you really sure?"), the
+  microphone's still open, and a turn begun as Flow reads goes nowhere
   (`Voice::deaf`): it may be Flow's own voice, and the user wasn't
   heard over it. flow-listen sends `closed` just before a turn's
   `heard`, which keeps it (`voice::still_deaf`); until 0.1.52.1 for
@@ -474,9 +474,9 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
   the other folder", "Run it again" and "Yes. No." are no answer. The
   first version took the whole turn as one of a list, so "Yes, run it"
   wasn't an answer, and Flow asked again: the user found it lagged.
-- **Answered as it's asked:** where the card isn't high risk and Speak
-  to interrupt is on, the microphone is open for the answer while the
-  question's read (`wants` with `over` and a card), so a yes said as soon
+- **Answered as it's asked:** where Speak to interrupt is on, the
+  microphone is open for the answer while the question's read (`wants`
+  with `over` and a card), so a yes said as soon
   as the user knows isn't cut off by the microphone opening after
   flow-say ends, which the user found slow. Speech stops the question
   (`voice_spoken_over`), the answer counting from then (`Ask::read`), and
@@ -484,8 +484,11 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
   `without_echo`): where nothing's left, the question's read again and,
   on that output, heard only once it's read from then on (one strike
   ends it for questions). No question's own words are an answer
-  (`voice::tests`). A high-risk card's yes still counts only after its
-  question's read in full.
+  (`voice::tests`). A high-risk card's first question is answered so
+  too, a yes said over it its first yes (asked for on 2026-12-20, after
+  a yes said over it on Windows wasn't heard; until then its yes counted
+  only after its question was read in full); "Are you really sure?" is
+  heard to its end (`Asking::answered_as_asked`).
 - **High risk is asked twice** (`voice::Asking`): a command rated high
   (the card's rating, `command_risk_in` with the model's), a plan to work
   on its own, and anything asked while it works on its own (`own_asks`).
@@ -494,8 +497,8 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
   `own::Why`'s words where `own::decide` gives one (rights, a restart,
   what Flow always asks, a program it can't read, a secret), else "the
   command is rated high risk", "it would work on its own". Each yes is a
-  turn of its own, heard after its question was read in full; "yes, yes"
-  in one turn is one.
+  turn of its own, the second heard after "Are you really sure?" was read
+  in full; "yes, yes" in one turn is one.
 - **A no** skips, as Skip does (`Approval::Skip(None)`).
 - **Anything else, or nothing for 20 s** (`voice::ANSWER_WAIT`), and Flow
   says once "Please say yes or no, or use the card"; the second time it

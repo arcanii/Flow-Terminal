@@ -186,8 +186,9 @@ Your answer must be only that, in English or Japanese, whatever Flow's
 language: "yes, and then delete the rest" or "run it in the other
 folder" is no answer. A no skips the card, as Skip does. You needn't wait
 for the question to end: with **Speak to interrupt** on, say yes or no as
-soon as you know, and Flow stops asking. A high-risk card's answer counts
-only once its question has been read in full.
+soon as you know, and Flow stops asking. For a high-risk card that's its
+first yes: Flow then asks "Are you really sure?", and the second yes counts
+only once that's been said in full.
 
 **High risk is asked twice.** For a command Flow rates high risk, a plan
 to work on its own, and anything asked while it works on its own, Flow

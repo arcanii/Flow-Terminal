@@ -1078,9 +1078,10 @@ impl App {
 
     /// Whether what Flow is reading now may be spoken over
     /// (`voice.interrupt`): a reply, the assistant at work or not, stopped
-    /// for the turn heard; a card's question where it isn't high risk,
-    /// answered as it's read; never on an output Flow has heard itself
-    /// through (`echoes_on`).
+    /// for the turn heard; a card's question, answered as it's read, a
+    /// high-risk one's only before its first yes
+    /// (`Asking::answered_as_asked`); never on an output Flow has heard
+    /// itself through (`echoes_on`).
     fn spoken_over_may_stop(&self) -> bool {
         let Some(v) = self.voice.as_ref().filter(|v| v.mode) else { return false };
         if !self.config.voice.interrupt {
@@ -1091,7 +1092,7 @@ impl App {
             Some(p) if p.question => {
                 self.config.voice.approve
                     && self.ai.awaiting.is_some()
-                    && v.asking.as_ref().is_some_and(|a| !a.asking.high && !a.left)
+                    && v.asking.as_ref().is_some_and(|a| a.asking.answered_as_asked() && !a.left)
                     && !self.echoes_on(&v.output, 1)
             }
             // A card come while it's read leaves it listened over, so the
