@@ -219,10 +219,17 @@ mod tests {
                 }
             }
         }
+        // A config key (`voice.send_after`) shares its section's name with
+        // the words' (`voice.off`), but isn't one of them.
+        let config = serde_json::to_value(crate::config::Config::default()).unwrap();
+        let config_key = |key: &str| key.split('.').try_fold(&config, |v, part| v.get(part)).is_some_and(|v| !v.is_object());
         let mut checked = 0;
         for file in &files {
             let source = std::fs::read_to_string(file).unwrap();
             for literal in source.split('"').skip(1).step_by(2) {
+                if config_key(literal) {
+                    continue;
+                }
                 let mut parts = literal.split('.');
                 let section = parts.next().unwrap_or("");
                 // One ending in a dot is a key's start (`"settings."`), never a key.

@@ -4015,6 +4015,12 @@ impl App {
         let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
         self.refresh_assistant_files();
         let mut context = self.terminal_context();
+        // Spoken or dictated, the assistant's told so with the words.
+        if let Some(spoken) = self.take_spoken() {
+            log::info!("a {spoken:?} message sent ({} characters)", asked.chars().count());
+            context.push('\n');
+            context.push_str(spoken.told());
+        }
         if self.config.ai.memory {
             if self.fresh_conversation {
                 let block = self.memory_context();
@@ -4881,6 +4887,9 @@ impl App {
     fn agent_settings(&self) -> AiSettings {
         let mut settings = ai_settings(&self.config);
         settings.voice = self.voice_on();
+        if settings.voice {
+            settings.voice_told = crate::voice::settings_told(&self.config.voice);
+        }
         (settings.instructions, settings.skills) = self.assistant_files.clone();
         settings.server_tools = self.server_tools();
         settings.server_resources = !self.resource_servers().is_empty();
@@ -5329,6 +5338,8 @@ impl App {
             // The voice replies are read in, changed as the user asked: heard
             // at once, and asked back as easily.
             ToolCall::ReadSkill { .. } | ToolCall::SetSteps { .. } | ToolCall::ChangeVoice { .. } => false,
+            // Ending voice mode only closes the microphone.
+            ToolCall::EndVoiceMode => false,
             // Keeping a skill writes a file; over one there, auto mode asks.
             ToolCall::SaveSkill { name, .. } => !auto || self.skills_dir().is_some_and(|d| crate::ai::skills::exists(&d, name)),
             // Reading Flow's settings changes nothing; changing them asks in
@@ -5656,13 +5667,20 @@ impl App {
                 }
                 self.finish_job(changed);
             }
+            ToolCall::EndVoiceMode => {
+                let ending = self.end_voice_after_reply();
+                self.finish_job(match ending {
+                    true => Ok("Voice mode ends once this reply has been read aloud: say a short goodbye.".into()),
+                    false => Err("Voice mode isn't on.".into()),
+                });
+            }
             ToolCall::FlowSettings { what, key, value } => {
                 use base64::Engine as _;
                 let asked = serde_json::json!({ "do": what, "key": key, "value": value });
                 let request = base64::engine::general_purpose::STANDARD.encode(asked.to_string());
                 let session = self.session().map(|s| s.id).unwrap_or_default();
                 // Flow's own tool always gets an answer.
-                let answer = self.settings_answer(self.active, session, &request, SettingsAsker::Tool).unwrap_or_default();
+                let answer = self.settings_answer(self.active, session, &request, SettingsAsker::Assistant).unwrap_or_default();
                 let ok = answer["ok"].as_bool().unwrap_or(false);
                 let text = serde_json::to_string_pretty(&answer).unwrap_or_default();
                 self.finish_job(if ok { Ok(truncate_tail(&text, MAX_TOOL_OUTPUT)) } else { Err(text) });
@@ -14063,6 +14081,7 @@ fn ai_settings(config: &Config) -> AiSettings {
         server_tools: Vec::new(),
         server_resources: false,
         voice: false,
+        voice_told: String::new(),
     }
 }
 
@@ -15667,6 +15686,30 @@ enum SettingsAsker<'a> {
     /// app's grant). It offers neither `restart` nor `reset-terminal`,
     /// which end what runs, so they're refused.
     Tool,
+    /// The assistant's own `flow_settings`: a `Tool`'s, and voice mode's
+    /// settings besides, which it reads and changes a few of
+    /// (`voice::TOLD_MAY_SET`); never an outside app's.
+    Assistant,
+}
+
+/// Whether `asker` may see `key`: what's open to programs, and voice
+/// mode's settings to the assistant itself (agreed 2026-12-20).
+fn open_to(asker: SettingsAsker, key: &str) -> bool {
+    open_to_programs(key) || matches!(asker, SettingsAsker::Assistant) && key.starts_with("voice.")
+}
+
+/// Whether `asker` may change `key`: what it sees, but of voice mode's only
+/// those that can't open the microphone or answer for the user, and Listen
+/// to hear less (`may_set_to`).
+fn may_set(asker: SettingsAsker, key: &str) -> bool {
+    open_to(asker, key) && (!key.starts_with("voice.") || crate::voice::TOLD_MAY_SET.contains(&key) || key == crate::voice::TOLD_MAY_NARROW.0)
+}
+
+/// Whether `asker` may give `key` `value`: Listen only one of its narrower
+/// choices, never always (agreed 2026-12-20); anything else it may set.
+fn may_set_to(asker: SettingsAsker, key: &str, value: &serde_json::Value) -> bool {
+    let (listen, narrower) = crate::voice::TOLD_MAY_NARROW;
+    !(matches!(asker, SettingsAsker::Assistant) && key == listen) || value.as_str().is_some_and(|v| narrower.contains(&v))
 }
 
 /// Puts `name` in `list` (kept sorted, once) or takes it out, as `in_it`
@@ -15730,10 +15773,10 @@ fn settings_act(mine: &Config, request: &str, asker: SettingsAsker) -> SettingsA
     shortest_floats(&mut tree);
     hide_saved_mutes(&mut tree);
     match what {
-        "list" => return SettingsAct::Answer(json!({ "ok": true, "settings": Value::Object(settings_list(&tree)) })),
+        "list" => return SettingsAct::Answer(json!({ "ok": true, "settings": Value::Object(settings_list(&tree, asker)) })),
         "describe" => {
             // What each setting takes, or with a key, that setting's alone.
-            let listed = settings_list(&tree);
+            let listed = settings_list(&tree, asker);
             if !key.is_empty() && !listed.contains_key(&key) {
                 let known = value_at(&tree, &key).is_some_and(|v| !v.is_object());
                 return fail(if known { "program_settings.closed" } else { "program_settings.unknown" }, &[("key", &key)]);
@@ -15742,7 +15785,7 @@ fn settings_act(mine: &Config, request: &str, asker: SettingsAsker) -> SettingsA
             let words: serde_json::Map<String, Value> = takes.iter().map(|(k, takes)| (k.clone(), Value::from(takes_in_words(takes)))).collect();
             return SettingsAct::Answer(json!({ "ok": true, "takes": takes, "words": words }));
         }
-        "reset-terminal" | "restart" if matches!(asker, SettingsAsker::Tool) => return fail("program_settings.not_offered", &[]),
+        "reset-terminal" | "restart" if matches!(asker, SettingsAsker::Tool | SettingsAsker::Assistant) => return fail("program_settings.not_offered", &[]),
         "reset-terminal" => return SettingsAct::ResetTerminal,
         "restart" => return SettingsAct::Restart,
         "get" | "set" | "reset" => {}
@@ -15752,23 +15795,26 @@ fn settings_act(mine: &Config, request: &str, asker: SettingsAsker) -> SettingsA
     shortest_floats(&mut defaults);
     let all = what == "reset" && key == "all";
     if all {
-        for k in settings_list(&tree).keys() {
+        for k in settings_list(&tree, asker).keys().filter(|k| may_set(asker, k) && value_at(&defaults, k).is_some_and(|d| may_set_to(asker, k, d))) {
             if let (Some(slot), Some(d)) = (value_at_mut(&mut tree, k), value_at(&defaults, k)) {
                 *slot = d.clone();
             }
         }
     } else {
         let Some(old) = value_at(&tree, &key).filter(|v| !v.is_object()).cloned() else { return fail("program_settings.unknown", &[("key", &key)]) };
-        if !open_to_programs(&key) || names_saved_theme(&key, &old) {
+        if !open_to(asker, &key) || (what != "get" && !may_set(asker, &key)) || names_saved_theme(&key, &old) {
             return fail("program_settings.closed", &[("key", &key)]);
         }
         let new = match what {
             "get" => return SettingsAct::Answer(json!({ "ok": true, "key": key, "value": old })),
-            "set" => asked["value"].clone(),
+            "set" => of_kind(&old, asked["value"].clone()),
             _ => value_at(&defaults, &key).cloned().unwrap_or(Value::Null),
         };
         if names_saved_theme(&key, &new) {
             return fail("program_settings.closed", &[("key", &key)]);
+        }
+        if !may_set_to(asker, &key, &new) {
+            return fail("program_settings.only_narrower", &[("key", &key)]);
         }
         if !old.is_null() && !new.is_null() && std::mem::discriminant(&old) != std::mem::discriminant(&new) {
             return fail("program_settings.wrong_kind", &[("key", &key), ("kind", &kind_of(&old))]);
@@ -15912,24 +15958,24 @@ fn put_back_saved_mutes(tree: &mut serde_json::Value, mine: &[String]) {
     }
 }
 
-/// The settings open to programs, as dotted keys and their values.
-fn settings_list(tree: &serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
-    fn walk(prefix: &str, value: &serde_json::Value, out: &mut serde_json::Map<String, serde_json::Value>) {
+/// The settings open to `asker` (`open_to`), as dotted keys and their values.
+fn settings_list(tree: &serde_json::Value, asker: SettingsAsker) -> serde_json::Map<String, serde_json::Value> {
+    fn walk(prefix: &str, value: &serde_json::Value, asker: SettingsAsker, out: &mut serde_json::Map<String, serde_json::Value>) {
         match value {
             serde_json::Value::Object(map) => {
                 for (k, v) in map {
                     let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-                    walk(&key, v, out);
+                    walk(&key, v, asker, out);
                 }
             }
-            other if open_to_programs(prefix) && !names_saved_theme(prefix, other) => {
+            other if open_to(asker, prefix) && !names_saved_theme(prefix, other) => {
                 out.insert(prefix.to_string(), other.clone());
             }
             _ => {}
         }
     }
     let mut out = serde_json::Map::new();
-    walk("", tree, &mut out);
+    walk("", tree, asker, &mut out);
     out
 }
 
@@ -15940,6 +15986,30 @@ fn value_at<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json
 
 fn value_at_mut<'a>(tree: &'a mut serde_json::Value, key: &str) -> Option<&'a mut serde_json::Value> {
     key.split('.').try_fold(tree, |v, part| v.get_mut(part))
+}
+
+/// `new` as the kind of value `old` is, where it plainly means one: a
+/// number or a switch written as text (`"3.0"`, `"true"`), a whole number
+/// for one with a fraction and back. A model hands `flow_settings` such
+/// values, which as they are no choice matches (found 2026-12-20, setting
+/// `voice.send_after` to 3 seconds).
+fn of_kind(old: &serde_json::Value, new: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let number = |n: f64| match old {
+        Value::Number(o) if !o.is_f64() && n.fract() == 0.0 && n >= 0.0 => Value::from(n as u64),
+        Value::Number(o) if !o.is_f64() && n.fract() == 0.0 => Value::from(n as i64),
+        _ => serde_json::Number::from_f64(n).map_or(Value::Null, Value::Number),
+    };
+    match (old, &new) {
+        (Value::Number(_), Value::String(text)) => text.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map_or(new, number),
+        (Value::Number(_), Value::Number(n)) => n.as_f64().map_or(new.clone(), number),
+        (Value::Bool(_), Value::String(text)) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" | "on" | "yes" => Value::Bool(true),
+            "false" | "off" | "no" => Value::Bool(false),
+            _ => new,
+        },
+        _ => new,
+    }
 }
 
 /// What kind of value a setting takes, as the error says it.
@@ -16717,6 +16787,64 @@ mod tests {
         let unreadable = json!({ "ok": false, "error": t("program_settings.unreadable") });
         assert_eq!(answered(settings_act(&mine, "not base64!", SettingsAsker::Tool)), unreadable);
         assert_eq!(answered(tool(json!({ "do": "anything else" }))), unreadable);
+    }
+
+    #[test]
+    fn the_assistant_reads_voice_modes_settings_and_changes_only_those_that_cant_open_the_microphone() {
+        use serde_json::json;
+        crate::i18n::set_language("en", &[]);
+        let mine = Config::default();
+        let ask = |asker: SettingsAsker, request: serde_json::Value| settings_act(&mine, &bare(request), asker);
+        let assistant = |request: serde_json::Value| ask(SettingsAsker::Assistant, request);
+        let closed = |key: &str| json!({ "ok": false, "error": tf("program_settings.closed", &[("key", &key)]) });
+        // It reads them all, and is told what each takes.
+        assert_eq!(answered(assistant(json!({ "do": "get", "key": "voice.listen" })))["value"], json!("always"));
+        let listed = answered(assistant(json!({ "do": "list" })));
+        assert!(listed["settings"].get("voice.approve").is_some() && listed["settings"].get("fx.style").is_some(), "{listed}");
+        let described = answered(assistant(json!({ "do": "describe", "key": "voice.send_after" })));
+        assert_eq!(described["takes"]["voice.send_after"], json!({ "one_of": crate::voice::SEND_AFTER }));
+        // It changes what can only close the microphone or slow it, within
+        // what Settings offers.
+        assert!(matches!(assistant(json!({ "do": "set", "key": "voice.send_after", "value": 3.0 })), SettingsAct::Apply { .. }));
+        assert!(matches!(assistant(json!({ "do": "set", "key": "voice.interrupt", "value": false })), SettingsAct::Apply { .. }));
+        assert!(!answered(assistant(json!({ "do": "set", "key": "voice.send_after", "value": 7.0 })))["ok"].as_bool().unwrap());
+        // A number as a model may give it, as text or whole, is the one meant.
+        for value in [json!(3), json!("3.0"), json!(" 3 ")] {
+            match assistant(json!({ "do": "set", "key": "voice.send_after", "value": value })) {
+                SettingsAct::Apply { config, .. } => assert_eq!(config.voice.send_after, 3.0),
+                _ => panic!("{value} isn't applied"),
+            }
+        }
+        assert!(matches!(assistant(json!({ "do": "set", "key": "voice.read_aloud", "value": "false" })), SettingsAct::Apply { ref config, .. } if !config.voice.read_aloud));
+        assert_eq!(of_kind(&json!(14), json!("15.0")), json!(15));
+        assert_eq!(of_kind(&json!("clouds"), json!(3)), json!(3), "left as it is, for the kind check to refuse");
+        // Never what opens it, whose voice it hears or who answers a card.
+        for (key, value) in [("voice.approve", json!(false)), ("voice.microphone", json!("")), ("voice.match_at", json!(30))] {
+            assert_eq!(answered(assistant(json!({ "do": "set", "key": key, "value": value }))), closed(key), "{key}");
+            assert_eq!(answered(assistant(json!({ "do": "reset", "key": key }))), closed(key), "{key}");
+        }
+        // Listen it may narrow, with the user's yes, never widen.
+        for narrower in ["mine", "name", "key"] {
+            assert!(matches!(assistant(json!({ "do": "set", "key": "voice.listen", "value": narrower })), SettingsAct::Apply { .. }), "{narrower}");
+        }
+        let only_narrower = json!({ "ok": false, "error": tf("program_settings.only_narrower", &[("key", &"voice.listen")]) });
+        let mut narrowed = Config::default();
+        narrowed.voice.listen = "mine".into();
+        assert_eq!(answered(settings_act(&narrowed, &bare(json!({ "do": "set", "key": "voice.listen", "value": "always" })), SettingsAsker::Assistant)), only_narrower);
+        assert_eq!(answered(settings_act(&narrowed, &bare(json!({ "do": "reset", "key": "voice.listen" })), SettingsAsker::Assistant)), only_narrower);
+        // Resetting all leaves those as the user set them.
+        let mut set = Config::default();
+        set.voice.listen = "mine".into();
+        set.voice.send_after = 3.0;
+        match settings_act(&set, &bare(json!({ "do": "reset", "key": "all" })), SettingsAsker::Assistant) {
+            SettingsAct::Apply { config, .. } => assert_eq!((config.voice.listen.as_str(), config.voice.send_after), ("mine", 1.5)),
+            _ => panic!("reset all applies"),
+        }
+        // An outside app's tool and a program in a tab see none of it.
+        assert_eq!(answered(ask(SettingsAsker::Tool, json!({ "do": "get", "key": "voice.listen" }))), closed("voice.listen"));
+        assert!(answered(ask(SettingsAsker::Tool, json!({ "do": "list" })))["settings"].get("voice.listen").is_none());
+        // Nor may the assistant restart Flow or reset a terminal.
+        assert_eq!(answered(assistant(json!({ "do": "restart" }))), json!({ "ok": false, "error": t("program_settings.not_offered") }));
     }
 
     #[test]

@@ -1477,6 +1477,13 @@ pub fn takes(cfg: &Config, key: &str) -> Option<serde_json::Value> {
         "window.tab_sidebar_width" => range(TAB_SIDEBAR_WIDTH),
         "window.panel_height" => range(PANEL_HEIGHT),
         "ui.notify_after" => json!({ "one_of": crate::notify::AFTER }),
+        // Voice mode's, which only the assistant itself sees.
+        "voice.send_after" => json!({ "one_of": crate::voice::SEND_AFTER }),
+        "voice.idle" => json!({ "one_of": crate::voice::IDLE }),
+        "voice.listen" => one_of(&crate::voice::LISTEN_MODES),
+        "voice.languages" => one_of(&crate::voice::LANGUAGES),
+        "voice.model" => one_of(&crate::voice::MODELS),
+        "voice.match_at" => range(crate::voice::MATCH_AT),
         "window.refresh_rate" => {
             // The last 0 is vsync off, so the 0s aren't side by side.
             let mut rates: Vec<u32> = REFRESH_RATES.iter().map(|(rate, _)| *rate).collect();
@@ -1513,7 +1520,8 @@ pub fn takes(cfg: &Config, key: &str) -> Option<serde_json::Value> {
 /// choices, a number in its range, or a color as `#RRGGBB`.
 pub fn allows(takes: &serde_json::Value, value: &serde_json::Value) -> bool {
     if let Some(choices) = takes["one_of"].as_array() {
-        return choices.contains(value);
+        // A number as the number it is: 3 is the choice 3.0.
+        return choices.iter().any(|c| c == value || (c.as_f64().is_some() && c.as_f64() == value.as_f64()));
     }
     if let (Some(from), Some(to)) = (takes["from"].as_f64(), takes["to"].as_f64()) {
         // Within a hair of the ends, as a slider's float steps may be.

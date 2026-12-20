@@ -44,6 +44,14 @@ speaking** while Flow reads aloud. A click on it ends voice mode, and so
 do Talk again, closing the panel, and Esc when nothing else in the panel
 takes it.
 
+Or say so. "Stop listening", "turn off voice mode", "voice mode off" or
+"mic off" said alone (in Japanese 音声モードを終了, 聞くのをやめて,
+マイクをオフ and the like) ends it at once: Flow stops what it's reading,
+says "Voice mode off." and closes the microphone. Said while a card
+waits, it's no answer: the card is left to the keys. Ask in other words
+("that's enough talking for now") and the assistant ends voice mode
+itself, once its reply has been read. Only you turn it on again.
+
 A strip over the input says what it's doing: listening, with a meter of
 how loud it hears you; hearing; sending; speaking; or the question Flow
 just asked aloud.
@@ -260,7 +268,23 @@ Settings' **Voice** section, after the Assistant's (`[voice]` in
 
 Programs in a tab can't change any of these: `flow-settings` doesn't see
 `[voice]`, so nothing printed in a tab can turn your microphone on or
-approving by voice off.
+approving by voice off. The assistant itself can read them all, so it
+can tell you how voice mode is set, and change only Send after, Read
+replies aloud, Speak to interrupt and Stop after, none of which can open
+the microphone, and Listen only to hear less: from Always to Only my
+voice, When called by name or While a key is held, never back to Always,
+which is yours to do in Settings. In guide mode it asks you first, aloud
+in voice mode. When it keeps hearing what looks like a TV or other people,
+it offers to listen to your voice alone.
+Outside apps see none of them.
+
+## What the assistant knows
+
+While voice mode is on, the assistant is told so, and how it's set:
+what it hears, when your words are sent, whether replies are read and
+can be spoken over, and its voices. Each message you spoke (or dictated)
+says so to it, so it knows which were heard rather than typed, and that a
+name or a number may have been misheard.
 
 ## What to keep in mind
 

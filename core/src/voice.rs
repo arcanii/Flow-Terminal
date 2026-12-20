@@ -873,6 +873,91 @@ pub fn only_stopping(heard: &str) -> bool {
     whole_turn_is(heard, &STOPPING)
 }
 
+/// What, said as a whole turn, ends voice mode (asked for by the user on
+/// 2026-12-20): Flow hears it itself, before the assistant, as it hears a
+/// stop. Other words for it are the assistant's `end_voice_mode`.
+const ENDING: &[&str] = &[
+    "stop listening", "stop listening please", "please stop listening", "you can stop listening", "stop voice mode", "end voice mode",
+    "that's enough talking", "that's enough talking for now", "enough talking", "enough talking for now", "we're done talking",
+    "that's enough voice for now", "話すのはここまで", "話すのはもういい",
+    "exit voice mode", "turn off voice mode", "turn voice mode off", "voice mode off", "turn off voice", "turn voice off", "voice off",
+    "turn off the microphone", "turn the microphone off", "microphone off", "mic off", "stop talking mode", "talk mode off", "stop talk mode",
+    "音声モードを終了", "音声モードを終了して", "音声モードをオフ", "音声モードをオフにして", "音声モード終了", "音声オフ", "聞くのをやめて",
+    "マイクをオフ", "マイクをオフにして", "マイクオフ",
+];
+
+/// Whether a turn asks voice mode to end, and nothing else.
+pub fn ends_voice(heard: &str) -> bool {
+    whole_turn_is(heard, ENDING)
+}
+
+/// The voice settings the assistant may change itself with
+/// `flow_settings` (agreed 2026-12-20): none opens the microphone or
+/// answers for the user. Listen, the microphone, the languages and model
+/// heard, approving by voice and Voice match stay the user's; the voice
+/// has `change_voice`.
+pub const TOLD_MAY_SET: [&str; 4] = ["voice.send_after", "voice.read_aloud", "voice.interrupt", "voice.idle"];
+
+/// Listen, which the assistant may only narrow (agreed 2026-12-20, after
+/// a TV and people talking were heard as the user): from always to one of
+/// these, each hearing less, with the user's yes; never back to always,
+/// which the user does in Settings.
+pub const TOLD_MAY_NARROW: (&str, [&str; 3]) = ("voice.listen", ["mine", "name", "key"]);
+
+/// Voice mode's settings in use, in the model's words, for its prompt: so
+/// it knows how it's heard and read without asking.
+pub fn settings_told(c: &crate::config::VoiceConfig) -> String {
+    let listen = match c.listen.as_str() {
+        "mine" => "only the user's own voice (others in the room are left unheard)",
+        "name" => "only what begins with Flow's name (\"Flow, ...\"), which Flow takes off before you see it",
+        "key" => "only while the user holds Hold to Talk's key",
+        _ => "every turn spoken near the microphone",
+    };
+    let send = match c.send_after {
+        s if s <= 0.0 => "when the user presses Enter".to_string(),
+        s => format!("{s} seconds after the user stops speaking, unless they keep the words to correct them"),
+    };
+    let english = if c.english.is_empty() { OWN_VOICE } else { c.english.as_str() };
+    let idle = match c.idle {
+        0 => "never by itself".to_string(),
+        s => format!("after {s} seconds with nobody speaking"),
+    };
+    let yes_no = |on: bool| if on { "on" } else { "off" };
+    format!(
+        "\n\nVoice settings now (flow_settings reads voice.*; you may set only {}, and {} to {} but never back to always): \
+heard: {listen}; messages sent: {send}; \
+replies read aloud: {}; speaking over a reading stops it: {}; cards answered by a spoken yes or no: {}; \
+English read in {english}, Japanese in {}; voice mode ends {idle}, or when the user turns it off.",
+        TOLD_MAY_SET.join(", "),
+        TOLD_MAY_NARROW.0,
+        TOLD_MAY_NARROW.1.join(", "),
+        yes_no(c.read_aloud),
+        yes_no(c.interrupt),
+        yes_no(c.approve),
+        c.japanese,
+    )
+}
+
+/// How a message's words came, told to the assistant in its context
+/// block, so which messages were spoken stays in the conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// Heard in voice mode.
+    Heard,
+    /// Dictated into the input (`/dictate`, its key), then sent.
+    Dictated,
+}
+
+impl Said {
+    /// The line for the context block.
+    pub fn told(self) -> &'static str {
+        match self {
+            Said::Heard => "<voice>spoken: Whisper's text of what the user said in voice mode, which may be misheard</voice>",
+            Said::Dictated => "<voice>dictated: Whisper's text of what the user said, put in the input and sent by them, which may be misheard</voice>",
+        }
+    }
+}
+
 /// What Flow had just read aloud, for telling its echo: the end of the
 /// piece read before (`before`), and as much of the start of the one
 /// being read (`now`) as it can have read in `read_for`, generously, since
@@ -1062,6 +1147,9 @@ pub struct Now {
     /// was just let go, its turn still being heard).
     pub key_mode: bool,
     pub key_held: bool,
+    /// Voice mode is ending, asked by voice: Flow says so, and nothing more
+    /// is heard.
+    pub ending: bool,
 }
 
 /// Whether the microphone should be open, and for what. In voice mode it
@@ -1073,7 +1161,7 @@ pub struct Now {
 /// (`over`), is listened to for its answer. Dictation alone, outside voice
 /// mode, listens only while nothing else holds it.
 pub fn wants(now: Now) -> Option<Purpose> {
-    if !now.ready {
+    if !now.ready || now.ending {
         return None;
     }
     if now.mode {
@@ -2048,6 +2136,40 @@ mod tests {
         for more in ["Stop, and open the folder.", "wait for the build", "ちょっと待って、最新のを開いて", ""] {
             assert!(!only_stopping(more), "{more}");
         }
+    }
+
+    #[test]
+    fn asking_flow_to_stop_listening_ends_voice_mode_and_nothing_more_does() {
+        for ending in ["Stop listening.", "You can stop listening!", "Turn off voice mode.", "Voice mode off", "Mic off.", "That's enough talking for now.", "音声モードを終了して。", "マイクをオフ"] {
+            assert!(ends_voice(ending), "{ending}");
+            // Never a mere stop, which only stops a reading.
+            assert!(!only_stopping(ending), "{ending}");
+        }
+        for not_ending in ["Stop.", "Stop listening to the TV and open the log.", "Turn off the voice mode setting in my config file", "listening", ""] {
+            assert!(!ends_voice(not_ending), "{not_ending}");
+        }
+        // Ending, the microphone closes for good, whatever else holds.
+        let on = Now { ready: true, mode: true, ..Now::default() };
+        assert_eq!(wants(on), Some(Purpose::Turn));
+        assert_eq!(wants(Now { ending: true, ..on }), None);
+        assert_eq!(wants(Now { ending: true, card: true, card_asked: true, ..on }), None);
+    }
+
+    #[test]
+    fn the_assistant_is_told_the_voice_settings_in_use_and_may_set_none_that_opens_the_microphone() {
+        let mut c = crate::config::VoiceConfig::default();
+        let told = settings_told(&c);
+        assert!(told.contains("every turn spoken") && told.contains("1.5 seconds after") && told.contains("ends never by itself"), "{told}");
+        (c.listen, c.send_after, c.idle, c.read_aloud) = ("mine".into(), 0.0, 120, false);
+        let told = settings_told(&c);
+        assert!(told.contains("only the user's own voice") && told.contains("when the user presses Enter") && told.contains("after 120 seconds") && told.contains("read aloud: off"), "{told}");
+        // What it may set closes the microphone at most; never what opens it,
+        // whose it hears, or who answers a card.
+        for key in ["voice.listen", "voice.microphone", "voice.approve", "voice.match_at", "voice.languages", "voice.model"] {
+            assert!(!TOLD_MAY_SET.contains(&key), "{key}");
+        }
+        // Spoken and dictated messages say so, in a block of Flow's own.
+        assert!(Said::Heard.told().starts_with("<voice>spoken") && Said::Dictated.told().starts_with("<voice>dictated"));
     }
 
     #[test]

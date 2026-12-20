@@ -446,6 +446,53 @@ block or a code span, which is shown and not read; don't run flow-say or
 `say` yourself, Flow reads your replies aloud; Flow asks the user about
 your tool calls itself.
 
+**Told for certain** (asked for by the user on 2026-12-20, agreed that
+day): in voice mode the assistant said it couldn't hear the user and
+that nothing in its instructions said voice mode was on. Why wasn't
+found: Flow logged nothing of voice mode, and either the words came by
+dictation, which isn't voice mode, or the model overlooked a prompt that
+named voice mode only in its heading. So it's told three ways, and can
+look:
+- **The prompt says it outright:** `VOICE_PROMPT` begins "Voice mode is
+  on", and ends with the voice settings in use in Flow's words
+  (`voice::settings_told`: Listen's choice, Speak to interrupt, approving
+  by voice, the reading voices, send after, Stop after), the agent
+  configured again when Settings' Voice changes them.
+- **Each spoken message says so:** a message heard in voice mode carries
+  a line in its context block (`<voice>spoken: Whisper's text of what the
+  user said</voice>`), and one dictated (`/dictate`, its key) says
+  dictated, so which messages were spoken stays in the conversation
+  after voice mode ends, and one typed while it's on says nothing.
+- **It can look, and change a few:** the assistant's own
+  `flow_settings` (`SettingsAsker::Tool`) reads `voice.*` (`get`,
+  `list`, `describe`), and sets only what can't open the microphone or
+  answer for the user (`voice::TOLD_MAY_SET`: Send after, Read replies
+  aloud, Speak to interrupt, Stop after), and Listen only to hear less
+  (`TOLD_MAY_NARROW`, `may_set_to`: mine, name or key, never always,
+  which a reset doesn't put back either; agreed 2026-12-20, after a TV
+  and people talking were heard as the user). The microphone, the
+  languages and model heard, approving by voice and Voice match stay the
+  user's, and the voice has `change_voice`. Programs in a tab still see
+  none of it (`open_to_programs`).
+- **The log says it:** voice mode on and off, dictation, and each turn
+  sent (its length, never its words) at info, so a report like this one
+  can be traced.
+- Tests hold `VOICE_PROMPT` and its settings line to voice mode, and the
+  spoken line to the messages heard.
+- **Tried on the Mac, 2026-12-20:** told it was on, it said so. Asked to
+  send words later, it set `voice.send_after` to "3.0", then 3, each
+  refused, as `settings_act` matched a choice exactly (3.0 the number
+  alone): a value now takes the kind of the setting's where it plainly
+  means one (`of_kind`: a number or switch as text, a whole number for a
+  fraction), and `settings::allows` compares choices as numbers. A noise
+  heard as a few odd words was acted on as a request for another voice,
+  `change_voice` needing no yes: `VOICE_PROMPT` now says such a message is
+  likely noise or someone else, to ask and act on nothing, and to change
+  the voice only when plainly asked. When such messages keep coming, it
+  offers to hear only the user's voice or what begins with "Flow", and
+  with their yes sets `voice.listen`. "That's enough talking for now",
+  which it didn't take as asking to stop, is among `ends_voice`'s.
+
 ## Approving by voice
 
 With `voice.approve` on and flow-say there, while a card waits
@@ -546,6 +593,26 @@ Each says so in a toast, and the pill goes.
   2026-12-19, a reply in French being read each time.
 - **flow-listen ending** by itself (it crashed) ends voice mode, saying
   so.
+
+## Turning it off by voice
+
+Asked for by the user on 2026-12-20, agreed that day: saying so ends
+voice mode, as Talk does.
+- **Flow hears it itself:** a turn that's nothing but asking it to stop
+  listening (`voice::ends_voice`, matched whole as `only_stopping` is:
+  "stop listening", "stop voice mode", "turn off voice mode", "voice mode
+  off", "turn voice off", "you can stop listening"; 音声モードを終了,
+  音声モードをオフ, 聞くのをやめて), after Flow's name where Listen is by
+  name, ends it: nothing goes to the assistant, what's being read stops,
+  Flow says "Voice mode off." (`voice.said_off`, in the reading voice),
+  the microphone closes and the toast says so. While a card waits it's no
+  answer: voice mode ends and the card is left to the keys.
+- **Or the assistant does:** `end_voice_mode` (voice mode's alone, as
+  `change_voice` is; no approval, since it only closes the microphone),
+  for other words ("that's enough talking for now"). Flow ends voice mode
+  once that reply has been read.
+- **Never on:** nothing the assistant or a program does turns voice mode
+  on: Talk, `/talk`, its key, Hold to Talk's and the palette alone do.
 
 ## Bluetooth headphones
 

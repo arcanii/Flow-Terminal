@@ -3723,7 +3723,23 @@ it's next due. The title bar's pill (`View::voice`, `ui::VoicePill`,
 `Hit::StopVoice`, a toggle for readers) and the strip over the input
 (`ui::draw_voice`, a polite live region) draw `App::voice_view`.
 `ai::VOICE_PROMPT` joins the system prompt while it's on
-(`AiSettings::voice`). Settings' Voice (`Section::Voice`, `voice_rows`,
+(`AiSettings::voice`, `ai::system_prompt`), saying outright that it is,
+with the voice settings in use after it (`voice::settings_told`,
+`AiSettings::voice_told`, kept current by `tend_voice` as they change);
+a message spoken or dictated carries a `<voice>` line in its context
+(`voice::Said`, `App::take_spoken`; `voice` among `untrusted::TAGS`); and
+the assistant's own `flow_settings` (`SettingsAsker::Assistant`, never an
+outside app's `Tool`) reads `voice.*` and sets only
+`voice::TOLD_MAY_SET` (`open_to`, `may_set`), and Listen only to hear
+less (`TOLD_MAY_NARROW`, `may_set_to`); a value is taken as the kind
+its setting is where it plainly means one (`of_kind`), choices compared
+as numbers (`settings::allows`). Saying "stop listening" or
+the like alone (`voice::ends_voice`, card answers too) or the assistant's
+`end_voice_mode` (`ToolCall::EndVoiceMode`, `end_voice_after_reply`, after
+its reply's read) ends voice mode once Flow has said `voice.said_off`
+(`Ending`, `end_voice_by_voice`), nothing heard meanwhile (`Now::ending`);
+voice mode turning on and off, and each spoken message's length, go to the
+log at info. Settings' Voice (`Section::Voice`, `voice_rows`,
 `[voice]`, the microphones from `flow-listen --devices` as Settings
 opens), which `flow-settings` never sees; help's `Page::Voice`, the
 manual's `voice.md`. Never in an elevated Flow, a guest or a snapshot,

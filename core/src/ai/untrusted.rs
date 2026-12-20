@@ -17,7 +17,7 @@
 //! tag anywhere else, as in a result, is data.
 
 /// The tags of the blocks Flow writes around text for the model.
-pub const TAGS: &[&str] = &["terminal_context", "memory", "instructions", "file"];
+pub const TAGS: &[&str] = &["terminal_context", "memory", "instructions", "file", "voice"];
 
 /// `text` with every tag of Flow's blocks in it begun with `&lt;` rather
 /// than its `<` (or fullwidth `＜`), so none of them is one: a closing tag

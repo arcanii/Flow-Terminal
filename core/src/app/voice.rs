@@ -166,6 +166,12 @@ pub(super) struct Voice {
     mine_pending: bool,
     /// When a turn not in the user's voice was last left, for the strip.
     not_mine_at: Option<Instant>,
+    /// How the words in the input came, told the assistant as they're sent.
+    spoken: Option<listen::Said>,
+    /// Voice mode ending, asked by voice.
+    ending: Ending,
+    /// The voice settings last told the assistant (`settings_told`).
+    told: String,
 }
 
 /// Flow learning the user's voice: the voiceprints of the sentences read
@@ -232,6 +238,17 @@ enum Dictation {
     Held(PhysicalKey),
     /// Its key let go during a turn: that turn's words still go in.
     Ending(Instant),
+}
+
+/// Voice mode ending, asked by voice (`docs/design/voice-mode.md`,
+/// "Turning it off by voice").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    No,
+    /// The assistant's `end_voice_mode`: once its reply has been read.
+    AfterReply,
+    /// "Voice mode off." being said: voice mode ends once it's been read.
+    Saying,
 }
 
 impl Voice {
@@ -351,6 +368,9 @@ impl App {
             learning: None,
             mine_pending: false,
             not_mine_at: None,
+            spoken: None,
+            ending: Ending::No,
+            told: String::new(),
         });
         true
     }
@@ -370,7 +390,10 @@ impl App {
             v.window = here;
             v.read_to = entries;
             v.quiet_since = Instant::now();
+            v.ending = Ending::No;
+            v.told = listen::settings_told(&self.config.voice);
         }
+        log::info!("voice mode on");
         if listen::installed(listen::SAY, &crate::apps::dir()).is_none() {
             self.show_toast(t("voice.no_say"));
         }
@@ -390,6 +413,7 @@ impl App {
         // Dropped: flow-say stopped, flow-listen's input closed.
         drop(v);
         if mode {
+            log::info!("voice mode off{}", why.map(|why| format!(" ({why})")).unwrap_or_default());
             self.agent.configure(self.agent_settings());
         }
         if let Some(why) = why {
@@ -702,6 +726,7 @@ impl App {
                 v.dictate = Dictation::Off;
             }
             v.used = Instant::now();
+            v.spoken.get_or_insert(listen::Said::Dictated);
         }
     }
 
@@ -952,13 +977,53 @@ impl App {
         if cut.is_some() && listen::only_stopping(text) {
             return;
         }
+        if listen::ends_voice(text) {
+            self.end_voice_by_voice();
+            return;
+        }
         let typed = self.ai.input.text();
         let joined = if typed.trim().is_empty() { text.to_string() } else { format!("{} {text}", typed.trim_end()) };
         self.ai.input.set(&joined);
         self.ai.focus = true;
         if let Some(v) = self.voice.as_mut() {
             v.heard = Some(Instant::now());
+            v.spoken = Some(listen::Said::Heard);
         }
+    }
+
+    /// Asked by voice to stop listening (`voice::ends_voice`): what's read
+    /// stops, a card waiting is left to the keys, nothing more is heard, and
+    /// Flow says "Voice mode off." before it ends (`tend_voice`).
+    fn end_voice_by_voice(&mut self) {
+        let Some(v) = self.voice.as_mut().filter(|v| v.mode) else { return };
+        log::info!("voice mode ending, asked by voice");
+        v.to_say.clear();
+        v.speaking = None;
+        v.cut = None;
+        v.heard = None;
+        if let Some(ask) = v.asking.as_mut() {
+            ask.left = true;
+        }
+        v.ending = Ending::Saying;
+        v.to_say.push_back(Piece { text: t("voice.said_off").to_string(), question: false });
+        self.request_redraw();
+    }
+
+    /// The assistant's `end_voice_mode`: voice mode ends once its reply has
+    /// been read, saying so. False where voice mode isn't on.
+    pub(super) fn end_voice_after_reply(&mut self) -> bool {
+        let Some(v) = self.voice.as_mut().filter(|v| v.mode) else { return false };
+        log::info!("voice mode ending after this reply, as the assistant was asked");
+        if v.ending == Ending::No {
+            v.ending = Ending::AfterReply;
+        }
+        true
+    }
+
+    /// How the words being sent came, taken as they go: the line the
+    /// assistant is told with them (`Spoken::told`).
+    pub(super) fn take_spoken(&mut self) -> Option<listen::Said> {
+        self.voice.as_mut().and_then(|v| v.spoken.take())
     }
 
     // ---- reading aloud ----------------------------------------------------
@@ -1265,6 +1330,11 @@ impl App {
 
     /// A card's answer heard.
     fn voice_answered(&mut self, text: &str) {
+        // Asked to stop listening: no answer, and the card's left to the keys.
+        if listen::ends_voice(text) {
+            self.end_voice_by_voice();
+            return;
+        }
         let Some(v) = self.voice.as_mut() else { return };
         let output = v.output.clone();
         let Some(ask) = v.asking.as_mut() else { return };
@@ -1354,6 +1424,31 @@ impl App {
             self.stop_voice(Some(why));
             return None;
         }
+        // Ending, asked by voice: the assistant's reply read first where
+        // it asked, then "Voice mode off." said, then it ends.
+        let working = self.ai.busy || self.tools.is_some();
+        if let Some(v) = self.voice.as_mut() {
+            let quiet = v.speaking.is_none() && v.to_say.is_empty();
+            if v.ending == Ending::AfterReply && quiet && !working {
+                v.ending = Ending::Saying;
+                v.to_say.push_back(Piece { text: t("voice.said_off").to_string(), question: false });
+            }
+        }
+        if self.voice.as_ref().is_some_and(|v| v.ending == Ending::Saying && v.speaking.is_none() && v.to_say.is_empty()) {
+            self.stop_voice(Some("voice.off_by_voice"));
+            return None;
+        }
+        // The voice settings told the assistant, kept to what they are as
+        // Settings, flow_settings or change_voice change them.
+        if self.voice_on() {
+            let told = listen::settings_told(&self.config.voice);
+            if self.voice.as_ref().is_some_and(|v| v.told != told) {
+                if let Some(v) = self.voice.as_mut() {
+                    v.told = told;
+                }
+                self.agent.configure(self.agent_settings());
+            }
+        }
         // flow-listen kept for dictation alone goes once it's been unused a while.
         let idle = Duration::from_secs(match self.config.voice.idle {
             0 => listen::DICTATION_KEPT,
@@ -1387,6 +1482,7 @@ impl App {
         if self.ai.input.is_empty() {
             v.kept = false;
             v.heard = None;
+            v.spoken = None;
         }
         // Words heard go once the user's paused long enough, and the
         // assistant's done: what was still to be read of it goes unread.
@@ -1551,6 +1647,7 @@ impl App {
             held: v.kept,
             key_mode: self.config.voice.listen == "key",
             key_held: v.talk != Talk::Up,
+            ending: v.ending != Ending::No,
         };
         Some((state, blocked))
     }

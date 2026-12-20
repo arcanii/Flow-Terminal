@@ -117,6 +117,9 @@ pub enum ToolCall {
     /// The voice replies are read in, in voice mode: one of flow-say's
     /// (`voice::SPOKEN`), or its own.
     ChangeVoice { voice: String, reads: Option<String> },
+    /// Voice mode ends once this reply's been read: the user asked to stop
+    /// listening in words Flow didn't catch itself.
+    EndVoiceMode,
     /// One of the user's skills, by name.
     ReadSkill { name: String },
     /// A procedure kept as a skill.
@@ -194,6 +197,7 @@ impl ToolCall {
             ToolCall::SetSteps { steps } => format!("{} steps", steps.len()),
             ToolCall::ChangeVoice { voice, reads: Some(reads) } => format!("read replies in {reads} in {voice}"),
             ToolCall::ChangeVoice { voice, reads: None } => format!("read replies in {voice}"),
+            ToolCall::EndVoiceMode => "end voice mode".into(),
             ToolCall::ReadSkill { name } => format!("read the skill {name}"),
             ToolCall::SaveSkill { name, .. } => format!("keep the skill {name}"),
             ToolCall::UndoChanges { path: Some(path) } => format!("put back {path} as it was"),
@@ -444,6 +448,13 @@ it only looks.",
     }
     if voice {
         tools.push(change_voice_function());
+        tools.push(json!({
+            "name": "end_voice_mode",
+            "description": "End voice mode, when the user asks you to stop listening, end voice mode, turn the microphone off \
+or stop talking with them by voice, in whatever words. Flow closes the microphone once your reply has been read aloud, so say a \
+short goodbye. It only closes the microphone: the user turns voice mode on again themselves.",
+            "input_schema": {"type": "object", "properties": {}, "required": []}
+        }));
     }
     if own {
         tools.push(json!({
@@ -688,6 +699,7 @@ pub fn parse_call(name: &str, input: &Value) -> Result<ToolCall, String> {
             }
             Ok(ToolCall::ChangeVoice { voice, reads })
         }
+        "end_voice_mode" => Ok(ToolCall::EndVoiceMode),
         "read_skill" => Ok(ToolCall::ReadSkill { name: string("name")?.trim().to_string() }),
         "save_skill" => Ok(ToolCall::SaveSkill { name: string("name")?.trim().to_string(), description: string("description")?, body: string("body")? }),
         "ask_helper" => {
@@ -6863,6 +6875,11 @@ mod tests {
         assert!(named(Toolset { voice: true, ..Toolset::default() }));
         assert!(!named(Toolset::default()));
         assert!(!named(Toolset { voice: true, helper: Some(true), ..Toolset::default() }), "never a helper's");
+        // Ending voice mode is voice mode's alone too.
+        let ends = |set: Toolset| functions(set).iter().any(|f| f["name"] == "end_voice_mode");
+        assert!(ends(Toolset { voice: true, ..Toolset::default() }) && !ends(Toolset::default()));
+        assert!(!ends(Toolset { voice: true, helper: Some(true), ..Toolset::default() }), "never a helper's");
+        assert!(matches!(parse_call("end_voice_mode", &json!({})), Ok(ToolCall::EndVoiceMode)));
         let offered = functions(Toolset { voice: true, ..Toolset::default() });
         let offered = offered.iter().find(|f| f["name"] == "change_voice").unwrap();
         let listed = offered["input_schema"]["properties"]["voice"]["enum"].as_array().unwrap();
