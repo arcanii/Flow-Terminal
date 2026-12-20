@@ -571,10 +571,16 @@ Each says so in a toast, and the pill goes.
 - **The screen locked:** `Platform::screen_locked()`, read each second
   while voice mode is on: on the Mac CoreGraphics' session dictionary
   (`CGSessionCopyCurrentDictionary`'s `CGSSessionScreenIsLocked`, read in
-  `macos/src/window.rs` beside its other CoreGraphics calls). Windows'
-  (`WTSQuerySessionInformation`'s lock flag) and Linux's (logind's
-  `LockedHint`) are written when Flow is next built on those systems; until
-  then the default says it doesn't know, and the other stops still hold.
+  `macos/src/window.rs` beside its other CoreGraphics calls); on Windows
+  Remote Desktop Services' word on Flow's session
+  (`WTSQuerySessionInformationW`'s `WTSSessionInfoEx`, its flags
+  `WTS_SESSIONSTATE_LOCK` or `_UNLOCK`, read in `windows/src/system.rs`
+  beside the power's), which Win+L, a screen saver that locks and another
+  user switched to all set. A poll each second, as the Mac's is, rather
+  than `WTSRegisterSessionNotification`'s messages, which would need a
+  window procedure of Flow's own beside winit's. Linux's (logind's
+  `LockedHint`) is written when Flow is next built there; until then the
+  default says it doesn't know, and the other stops still hold.
 - **Nobody speaking for `voice.idle`**, where it's set (Off, never, at
   first).
 - **The microphone's errors:** `microphone-refused`, `microphone-silent`,
@@ -727,7 +733,7 @@ memory alone.
 
 ## Left for later
 
-- Windows' and Linux's screen lock, as above.
+- Linux's screen lock, as above.
 - Only my voice: several people's voices learned, and a voice brought up
   to date from turns that were surely theirs: built as voice profiles
   (`docs/design/voice-profiles.md`, 2026-12-20).

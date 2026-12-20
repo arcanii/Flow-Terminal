@@ -3715,7 +3715,7 @@ the voice is theirs, `mine_pending`, `voice_early`; Settings'
 can't stop it, `Voice::deaf`, or something voice mustn't answer is in
 front; `voice.idle` 0, never, at first), dictation (`/dictate`, `Command::Dictate` held, its release
 through `key_released`), and the stops (`voice_stops`: hidden or
-minimized, `Platform::screen_locked`, the Mac's alone so far, nobody
+minimized, `Platform::screen_locked`, the Mac's and Windows' so far, nobody
 speaking for `voice.idle`, the panel closed, flow-listen's errors in
 the user's words). `tend_voice` runs from `about_to_wait`, saying when
 it's next due. The title bar's pill (`View::voice`, `ui::VoicePill`,

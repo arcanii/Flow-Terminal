@@ -79,6 +79,10 @@ impl Platform for Windows {
         system::has_battery()
     }
 
+    fn screen_locked(&self) -> Option<bool> {
+        system::screen_locked()
+    }
+
     fn processes(&self, root: u32) -> Vec<flow_core::resources::Process> {
         processes::processes(root)
     }
