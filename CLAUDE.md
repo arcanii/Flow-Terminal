@@ -3989,8 +3989,8 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
 - A patch release adds a fourth number to what people see: `patch` under
   `[workspace.metadata.flow]` (`build_number::shown_version`: 0.1.25 with
   `patch = 1` was `version::VERSION` `0.1.25.1`), back to 0 when `version`
-  goes up. It's 2 for 0.1.52.2, Windows' first with voice mode (the
-  Mac's to follow), which brought a yes said over a high-risk card's
+  goes up. It's 2 for 0.1.52.2, the Mac's (out 2026-12-20) and Windows'
+  (its first with voice mode), which brought a yes said over a high-risk card's
   question counting as its first, a turn spoken over a reading that
   can't stop kept dropped and one Whisper made nothing of seen
   (`voice::still_deaf`, `came_to_nothing`), and flow-listen and flow-say
