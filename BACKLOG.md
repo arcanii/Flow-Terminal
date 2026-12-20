@@ -303,8 +303,9 @@ user on 2026-12-18, the design now arcanii/Flow-Listen's `DESIGN.md`
 a voice mode of the panel that sends what's said once the user stops and
 reads replies aloud through flow-say, approving by voice with high risk
 asked twice, and a video's subtitles. flow-listen's building began there
-on 2026-12-18; Flow's voice mode isn't started. Some of what was known
-before it changed there; what was known:
+on 2026-12-18, and Flow's voice mode (`docs/design/voice-mode.md`)
+shipped in 0.1.52 on the Mac and 0.1.52.2 on Windows. Some of what was
+known before it changed there; what was known:
 
 - **Where the words go:** into the assistant's input as typed text,
   never sent by themselves, so they can be read and changed first. A

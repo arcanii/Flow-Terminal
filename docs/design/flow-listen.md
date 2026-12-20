@@ -7,6 +7,6 @@ kept up to date there; flow-listen's building began there then too. The
 design as it was agreed here is this file at commit 0d600eb.
 
 Flow's own part, the panel's voice mode (the design's "In Flow: voice
-mode", for Flow 0.1.52 or later), comes back here as
-`docs/design/voice-mode.md` once it's built in Flow. Flow's BACKLOG.md,
-"Hearing: speech to text", says what's planned.
+mode"), came back here as `docs/design/voice-mode.md` as it was built,
+and is kept up to date there. It shipped in 0.1.52 on the Mac and
+0.1.52.2 on Windows.
