@@ -14,6 +14,55 @@
       "4": "Thanks, that's all for now. Talk to you later."
     },
     "learned": "Flow knows your voice now, and listens to it alone.",
+    "profile": {
+      "me": "Me",
+      "learned": "Learned {name}'s voice: it's the voice profile in use now.",
+      "learned_again": "Learned {name}'s voice again.",
+      "alike": "{name}'s voice is much like {other}'s, so Flow may mix them up.",
+      "in_use": "{name}'s voice profile is in use.",
+      "renamed": "Renamed to {name}.",
+      "forget_again": "Press Forget again to delete {name}'s voice profile",
+      "forgotten": "{name}'s voice profile is deleted",
+      "not_kept": "The voice profiles couldn't be saved: {error}",
+      "refused": {
+        "empty": "A voice needs a name.",
+        "long": "That name is too long.",
+        "taken": "There is a voice by that name already.",
+        "many": "Flow keeps eight voice profiles at most: forget one first."
+      }
+    },
+    "switch": {
+      "say": "{name}, please say: “{phrase}”",
+      "say_anyone": "Please say: “{phrase}”",
+      "again": "Please say it once more: “{phrase}”",
+      "hello": "Hello, {name}.",
+      "reconfirmed": "Thanks, {name}.",
+      "already": "{name}'s voice profile is in use already.",
+      "unlike": "That didn't sound like {name}'s voice.",
+      "no_one": "That didn't sound like a voice I know.",
+      "cant_tell": "I can't tell {name}'s voice from {other}'s, so nothing's changed.",
+      "card_first": "Answer the card first.",
+      "timeout": "Nothing's changed.",
+      "no_model": "Telling voices apart needs the voice model, so nothing's changed.",
+      "phrase": {
+        "1": "Seven blue lanterns drift down the river.",
+        "2": "The orange cat sleeps beside the warm stove.",
+        "3": "A quiet train crosses the snowy valley.",
+        "4": "Fresh bread cools on the kitchen table.",
+        "5": "Three paper boats sail across the pond.",
+        "6": "The old clock tower rings at noon.",
+        "7": "Bright kites dance above the windy hill.",
+        "8": "Green apples fall from the tall tree."
+      }
+    },
+    "who": {
+      "like": "You sound like {name}. Is this {name} speaking?",
+      "not": "The last person speaking doesn't sound like {name}. Who is speaking?",
+      "who": "Who is speaking?",
+      "again": "Who is speaking? Say a name, or nobody.",
+      "unknown": "I don't know {name}'s voice yet. Voice profiles are added in Settings, under Voice.",
+      "still_unlike": "That still doesn't sound like {name}. If your voice has changed, Learn again in Settings, under Voice, learns it afresh."
+    },
     "voices_declined": "Voice mode is off: Only my voice needs the voice model. Settings → Voice → Listen chooses another way.",
     "no_listen": "Voice mode hears you through flow-listen, which isn't installed. Install it with `flowapp install flow-listen` in a tab, or in Settings' Apps.",
     "no_say": "flow-say isn't installed, so replies stay on screen and cards are answered with the keys. `flowapp install flow-say` lets you hear them.",
@@ -96,7 +145,12 @@
       "learn_unlike": "That didn't sound like the sentences before.",
       "learn_over": "That didn't sound like the first either, so Flow starts again.",
       "not_yours": "Left a voice that isn't yours.",
-      "mine": "Listening for your voice…"
+      "mine": "Listening for your voice…",
+      "say": "Say: “{phrase}”",
+      "who": "{question} Say a name, or “nobody”.",
+      "learn_named": "Learning {name}'s voice, {n} of {of}: read aloud “{sentence}”, or say anything for a few seconds",
+      "mine_named": "Listening to {name}…",
+      "listening_named": "Listening… ({name})"
     }
   },
   "language": {
@@ -242,14 +296,28 @@
       "name": "When called by name",
       "key": "While a key is held"
     },
-    "voice_yours": {
-      "label": "Your voice",
-      "hint": "What Only my voice listens for: a voiceprint of four sentences you read aloud, kept on this computer beside Flow's settings and never sent anywhere. Learn again reads four new ones, the old voiceprint kept until they're done. Forget, pressed twice, deletes it.",
-      "value": "Learned from {n} sentences",
-      "none": "Not learned yet",
-      "learn": "Learn",
+    "voice_profiles": {
+      "label": "Voice profiles",
+      "hint": "Each person's voice, learned from four sentences, with the voices replies are read in, the languages heard, Send after and Read replies aloud as they like them. Saying “this is Sam”, then the phrase Flow asks for, switches to Sam's; Use switches here. A voice match is a convenience, not a lock: a recording or a voice alike can pass, so a profile unlocks nothing. Kept on this computer, never sent anywhere.",
+      "none": "None yet",
+      "value": "{n}, {name}'s in use",
+      "none_in_use": "{n}, none in use",
+      "add": "Add a voice…"
+    },
+    "voice_profile": {
+      "hint": "Use takes it up. Learn again reads four new sentences, the old voice kept until they're done. Rename… gives it another name, and other spellings after a comma. Forget, pressed twice, deletes it.",
+      "also": "Also heard as {names}.",
+      "in_use": "In use",
+      "learned": "Learned from {n} sentences.",
+      "use": "Use",
       "again": "Learn again",
-      "forget": "Forget"
+      "rename": "Rename…",
+      "forget": "Forget",
+      "theirs": "Kept in {name}'s voice profile while it's in use."
+    },
+    "voice_ask_who": {
+      "label": "Ask who's speaking",
+      "hint": "When a voice isn't the profile in use's, Flow asks who's speaking, or whether it's someone whose voice it knows, and what they said waits for the answer. “That's the TV” keeps it from asking about other voices until voice mode next comes on. Off, other voices are left silently."
     },
     "voice_match": {
       "label": "Voice match",
@@ -1354,7 +1422,7 @@
   "help": {
     "voice": {
       "title": "Voice mode",
-      "body": "Voice mode lets you talk with the assistant and hear its replies. It needs two of Flow's apps: flow-listen, which hears you on this computer with Whisper, and flow-say, which reads aloud. Install them in a tab with `flowapp install flow-listen flow-say`, or in [Settings](help:settings)' Apps.\n\n# Turning it on\nClick **Talk** beside Attach, type `/talk`, or choose Voice Mode in the [command palette](help:palette); a key of its own does too, which you set in Settings' Keys (now: {voice_mode}). The first time, Flow asks to fetch Whisper's model, 574 MB from Hugging Face. While it's on, the title bar's 🎙 pill says so, red while the microphone is open; a click on it ends voice mode, and so do Talk again, closing the panel, and Esc when nothing else in the panel takes it. Or say so: \"stop listening\" or \"turn off voice mode\" alone ends it, Flow saying \"Voice mode off.\"; ask in other words and the assistant ends it once it has answered.\n\n# Talking\nSpeak, then pause. Your words show in the input, and 1.5 s later they're sent as your message. Speaking again adds to them; a key or a click in the input keeps them there to correct, and Enter sends them. From Talk until you turn it off the microphone stays open: while the assistant works, what you say waits and goes once it's done.\n\nThe reply is read aloud, its code, commands, paths and links left on screen. A reply mostly in Japanese is read in a Japanese voice. Esc stops the reading, and so does speaking over it, even while the assistant works: what you say then is your next message, and \"stop\" or \"wait\" alone only stops it. On the Mac, flow-listen plays the reply itself and takes it out of what the microphone hears, so that works on the speakers too. Elsewhere it needs headphones, since through the speakers Flow hears itself: when it does twice, it reads on, and Esc stops it there until voice mode comes on again.\n\nAsk the assistant to change its voice (\"can you change your voice?\", \"a British voice, please\") and it picks another of flow-say's voices and says a line in it. A reply is read in the voice set for the language it's written in: English, Japanese, Chinese, French, Spanish, Italian, Portuguese or Hindi. Any voice can be set for any of them, and reads it the way it reads its own: ask for Siwis, the French voice, reading English, and you hear English with a French accent. Voices mix too: \"mix Heart and Siwis\", and the voice you hear is between them. Settings' **English voice** and the others change them too.\n\n# A TV, or others talking\nSettings' **Listen** says what's meant for Flow: **Always**; **Only my voice**, only what's said in your own voice, so the TV is left and only you stop a reading; **When called by name**, only what begins with \"Flow\" (\"Flow, run the tests\"), or comes just after \"Flow\" said alone; or **While a key is held**, Hold to Talk's key (now: {hold_to_talk}), which also stops any reading.\n\nThe first time Only my voice is on, Flow fetches a voice model that tells voices apart, 29 MB from Hugging Face, then learns your voice: read aloud the four sentences the strip shows, one at a time. What it keeps is a voiceprint, kept on this computer beside Flow's settings and never sent anywhere. Settings' **Your voice** learns it again or forgets it, and **Voice match** says how like your voice a turn must sound to be yours. A word or two is harder to tell than a sentence, so a short \"yes\" may need saying again.\n\n# Approving by voice\nWhen a card waits for you, Flow reads it out and asks, in its own words, \"May I run it?\". Say yes or no: yes, okay, go ahead, run it, \"yes, run it\", はい; or no, skip, cancel, \"no, don't\", いいえ. Your answer must be only that: \"yes, and then delete the rest\" is no answer. You needn't wait for the question to end: answer as soon as you know (with headphones). For a high-risk card Flow says why and asks \"Are you sure?\", then \"Are you really sure?\", and only two yeses run it. Anything else, and Flow asks once more, then leaves the card to you. Keys and clicks work all the while.\n\nAn MCP server's questions, an outside app's card, a password and Settings are never answered by voice.\n\n# Dictation\n`/dictate` hears one turn and puts the words at the input's caret, never sending them. Its key, held, does the same while it's held (now: {dictate}). Either works with voice mode off too.\n\n# When it stops\nVoice mode stops by itself when Flow is put away or minimized, when the screen locks, after **Stop after** with nobody speaking where you've set it (it's Off at first), and when the microphone fails, and a note says why. On the Mac, the first time, macOS asks whether Flow may use the microphone. If you said no, the microphone gives only silence: System Settings → Privacy & Security → Microphone lets Flow use it, and Flow then reopens.\n\n[Settings](help:settings)' **Voice** changes the wait before sending, approving by voice, when it stops, the languages heard, the model, the microphone, reading aloud, speaking to interrupt, the voice and the Japanese voice. Unless Listen is Only my voice, a voice in the room, a video or a call, is heard as yours: what's heard shows before it's sent, cards are read out before a yes counts, and headphones keep other voices out."
+      "body": "Voice mode lets you talk with the assistant and hear its replies. It needs two of Flow's apps: flow-listen, which hears you on this computer with Whisper, and flow-say, which reads aloud. Install them in a tab with `flowapp install flow-listen flow-say`, or in [Settings](help:settings)' Apps.\n\n# Turning it on\nClick **Talk** beside Attach, type `/talk`, or choose Voice Mode in the [command palette](help:palette); a key of its own does too, which you set in Settings' Keys (now: {voice_mode}). The first time, Flow asks to fetch Whisper's model, 574 MB from Hugging Face. While it's on, the title bar's 🎙 pill says so, red while the microphone is open; a click on it ends voice mode, and so do Talk again, closing the panel, and Esc when nothing else in the panel takes it. Or say so: \"stop listening\" or \"turn off voice mode\" alone ends it, Flow saying \"Voice mode off.\"; ask in other words and the assistant ends it once it has answered.\n\n# Talking\nSpeak, then pause. Your words show in the input, and 1.5 s later they're sent as your message. Speaking again adds to them; a key or a click in the input keeps them there to correct, and Enter sends them. From Talk until you turn it off the microphone stays open: while the assistant works, what you say waits and goes once it's done.\n\nThe reply is read aloud, its code, commands, paths and links left on screen. A reply mostly in Japanese is read in a Japanese voice. Esc stops the reading, and so does speaking over it, even while the assistant works: what you say then is your next message, and \"stop\" or \"wait\" alone only stops it. On the Mac, flow-listen plays the reply itself and takes it out of what the microphone hears, so that works on the speakers too. Elsewhere it needs headphones, since through the speakers Flow hears itself: when it does twice, it reads on, and Esc stops it there until voice mode comes on again.\n\nAsk the assistant to change its voice (\"can you change your voice?\", \"a British voice, please\") and it picks another of flow-say's voices and says a line in it. A reply is read in the voice set for the language it's written in: English, Japanese, Chinese, French, Spanish, Italian, Portuguese or Hindi. Any voice can be set for any of them, and reads it the way it reads its own: ask for Siwis, the French voice, reading English, and you hear English with a French accent. Voices mix too: \"mix Heart and Siwis\", and the voice you hear is between them. Settings' **English voice** and the others change them too.\n\n# A TV, or others talking\nSettings' **Listen** says what's meant for Flow: **Always**; **Only my voice**, only what's said in your own voice, so the TV is left and only you stop a reading; **When called by name**, only what begins with \"Flow\" (\"Flow, run the tests\"), or comes just after \"Flow\" said alone; or **While a key is held**, Hold to Talk's key (now: {hold_to_talk}), which also stops any reading.\n\nThe first time Only my voice is on, Flow fetches a voice model that tells voices apart, 29 MB from Hugging Face, then learns your voice: read aloud the four sentences the strip shows, one at a time. What it keeps is a voiceprint, kept on this computer beside Flow's settings and never sent anywhere. It's kept as your voice profile, named Me until you rename it. **Voice match** says how like the voice in use a turn must sound to be theirs. A word or two is harder to tell than a sentence, so a short \"yes\" may need saying again.\n\n# Voice profiles\nSeveral people can each have a voice profile: their voice, learned from four sentences, and the voices replies are read in, the languages heard, Send after and Read replies aloud as they like them. Settings' **Voice profiles** adds one (**Add a voice…**, then the person reads four sentences, or says anything for a few seconds each), and each profile's row uses it, learns it again, renames it or forgets it.\n\nTo switch, say \"this is Sam\" or \"switch to Sam\" (\"Flow, this is Sam\" when called by name). Flow asks Sam to say a phrase back, and switches only where it's said in Sam's voice. With Only my voice, a voice that isn't the profile in use's is asked about: \"You sound like Aki. Is this Aki speaking?\", or \"Who is speaking?\". Answer with a name, \"it's me\", or \"nobody\" (\"that's the TV\" stops Flow asking about other voices until voice mode next comes on). What was said waits for the answer. **Ask who's speaking** turns the asking off.\n\nA voice match is a convenience, not a lock: a recording of Sam, or a voice like Sam's, can pass. So a profile only chooses how Flow reads to you and listens to you, and unlocks nothing: no approvals, keys or settings beyond voice mode's own.\n\n# Approving by voice\nWhen a card waits for you, Flow reads it out and asks, in its own words, \"May I run it?\". Say yes or no: yes, okay, go ahead, run it, \"yes, run it\", はい; or no, skip, cancel, \"no, don't\", いいえ. Your answer must be only that: \"yes, and then delete the rest\" is no answer. You needn't wait for the question to end: answer as soon as you know (with headphones). For a high-risk card Flow says why and asks \"Are you sure?\", then \"Are you really sure?\", and only two yeses run it. Anything else, and Flow asks once more, then leaves the card to you. Keys and clicks work all the while.\n\nAn MCP server's questions, an outside app's card, a password and Settings are never answered by voice.\n\n# Dictation\n`/dictate` hears one turn and puts the words at the input's caret, never sending them. Its key, held, does the same while it's held (now: {dictate}). Either works with voice mode off too.\n\n# When it stops\nVoice mode stops by itself when Flow is put away or minimized, when the screen locks, after **Stop after** with nobody speaking where you've set it (it's Off at first), and when the microphone fails, and a note says why. On the Mac, the first time, macOS asks whether Flow may use the microphone. If you said no, the microphone gives only silence: System Settings → Privacy & Security → Microphone lets Flow use it, and Flow then reopens.\n\n[Settings](help:settings)' **Voice** changes the wait before sending, approving by voice, when it stops, the languages heard, the model, the microphone, reading aloud, speaking to interrupt, the voice and the Japanese voice. Unless Listen is Only my voice, a voice in the room, a video or a call, is heard as yours: what's heard shows before it's sent, cards are read out before a yes counts, and headphones keep other voices out."
     },
     "footer": "↑↓ scroll · Tab, Enter links · Esc back · F1 or {help} close",
     "flow": {
@@ -1920,9 +1988,6 @@
     "history_cleared": "Command history cleared",
     "memory_cleared": "The assistant's memory is cleared",
     "memory_clear_again": "Press Clear again to forget {facts} facts and {tasks} tasks",
-    "voice_forget_again": "Press Forget again to delete the voiceprint of your voice",
-    "voice_forgotten": "Your voiceprint is deleted",
-    "voice_not_forgotten": "Your voiceprint couldn't be deleted: {error}",
     "history_clear_again": "Press Clear again to forget all {n} commands",
     "model_failed": "Couldn't show the 3D model: {error}",
     "theme_new_tabs": "New tabs start as the machine did",
@@ -2211,6 +2276,20 @@
     "hint": "Letters, digits, - and _ · Enter goes on · Esc cancels",
     "save": "Next",
     "over": "There is a server called “{name}” already · Esc cancels"
+  },
+  "voice_profile_name": {
+    "title": "Add a voice",
+    "placeholder": "Their name; other spellings after a comma, as Aki, アキ",
+    "hint": "Enter goes on to learning their voice · Esc cancels",
+    "save": "Next",
+    "over": "There is a voice called “{name}” already · Esc cancels"
+  },
+  "voice_profile_rename": {
+    "title": "Rename voice",
+    "placeholder": "Its name; other spellings after a comma, as Aki, アキ",
+    "hint": "Enter keeps it · Esc cancels",
+    "save": "Keep",
+    "over": "There is a voice called “{name}” already · Esc cancels"
   },
   "oauth": {
     "not_https": "Its sign-in isn't over HTTPS, which Flow needs: {url}",

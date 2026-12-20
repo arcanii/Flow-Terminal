@@ -164,8 +164,10 @@ Notable settings:
     `voice.microphone` (a name `flow-listen --devices` lists; default
     empty, the system's), `voice.read_aloud` (default true), `voice.listen` (`always`, `mine`,
     `name`, `key`; default `always`), `voice.match_at` (how alike a turn
-    must be to your voice for `mine`, in percent, 25 to 70; default 40;
-    your voice itself is kept in `voiceprint.json` beside config.toml),
+    must be to the voice profile in use for `mine`, in percent, 25 to 70;
+    default 40; the voices themselves are kept in `voice-profiles.json`
+    beside config.toml), `voice.ask_who` (in `mine`, another voice is
+    asked about; default true),
     `voice.interrupt` (speaking while a reply's read stops it; default
     true), `voice.english` (the voice English replies are read in, any of
     flow-say's voices or a mix of them as flow-say writes one,

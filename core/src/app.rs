@@ -896,10 +896,11 @@ pub struct App {
     memory: Memory,
     memory_kept: (usize, usize),
     memory_clear_at: Option<Instant>,
-    /// The user's voice learned, from how many sentences, for Settings; and
-    /// when Forget was last pressed, which a second press confirms.
-    voice_learned: Option<usize>,
-    voice_forget_at: Option<Instant>,
+    /// The voice profiles (`docs/design/voice-profiles.md`), read as voice
+    /// mode starts and Settings opens; and which one's Forget was last
+    /// pressed, when, which a second press confirms.
+    voice_profiles: crate::voice::profiles::Profiles,
+    voice_forget_at: Option<(usize, Instant)>,
     /// The task the conversation is journaled under, from its first message.
     task: Option<i64>,
     /// No message of this conversation has gone yet: the next carries the
@@ -1303,7 +1304,7 @@ impl App {
             memory,
             memory_kept: (0, 0),
             memory_clear_at: None,
-            voice_learned: None,
+            voice_profiles: crate::voice::profiles::Profiles::default(),
             voice_forget_at: None,
             task: None,
             fresh_conversation: true,
@@ -4016,10 +4017,10 @@ impl App {
         self.refresh_assistant_files();
         let mut context = self.terminal_context();
         // Spoken or dictated, the assistant's told so with the words.
-        if let Some(spoken) = self.take_spoken() {
+        if let Some((spoken, by)) = self.take_spoken() {
             log::info!("a {spoken:?} message sent ({} characters)", asked.chars().count());
             context.push('\n');
-            context.push_str(spoken.told());
+            context.push_str(&spoken.told(by.as_ref()));
         }
         if self.config.ai.memory {
             if self.fresh_conversation {
@@ -4888,7 +4889,7 @@ impl App {
         let mut settings = ai_settings(&self.config);
         settings.voice = self.voice_on();
         if settings.voice {
-            settings.voice_told = crate::voice::settings_told(&self.config.voice);
+            settings.voice_told = crate::voice::settings_told(&self.config.voice, self.voice_profiles.in_use_name());
         }
         (settings.instructions, settings.skills) = self.assistant_files.clone();
         settings.server_tools = self.server_tools();
@@ -8430,7 +8431,7 @@ impl App {
             outside: self.outside.view.clone(),
             servers: self.servers.view.clone(),
             microphones: self.microphones.clone(),
-            voice_learned: self.voice_learned,
+            voice_profiles: self.voice_profile_rows(),
         };
         settings::entries(config, &self.fonts, self.text_grid(), &self.profiles, self.ai.auto_mode, self.has_key, tally)
     }
@@ -8443,7 +8444,7 @@ impl App {
             self.see_apps();
             self.see_memory();
             self.ask_microphones();
-            self.see_voiceprint();
+            self.read_voice_profiles();
             self.menu = Some(SettingsMenu::default());
         }
         self.request_redraw();
@@ -8722,6 +8723,8 @@ impl App {
             }
             Named::Server => self.add_server(&name),
             Named::ClientId(server) => self.keep_client_id(&server, &name),
+            Named::VoiceProfile => self.add_voice_profile(&name),
+            Named::VoiceProfileRename(i) => self.rename_voice_profile(i, &name),
         }
         if let Some(m) = self.menu.as_mut() {
             m.dirty = true;
@@ -9151,6 +9154,8 @@ impl App {
     /// look, which the tab keeps ([`App::keep_worn`]).
     fn save_config(&mut self) {
         self.keep_worn();
+        // What changed of the voice profile in use's settings is its.
+        self.keep_voice_profile();
         // A snapshot's or a recording's config is made up, never the
         // user's to write over.
         if self.snapshot.is_none() {
@@ -10115,14 +10120,18 @@ impl App {
                     self.voice_listen_changed();
                 }
             }
-            SettingId::VoiceYours => match change {
-                Change::Action(1) => self.forget_voice(),
-                Change::Action(_) | Change::Toggle => {
-                    self.learn_voice();
+            SettingId::VoiceProfiles => {
+                if matches!(change, Change::Action(_) | Change::Toggle) {
+                    self.ask_voice_profile_name();
                     return;
                 }
-                _ => {}
-            },
+            }
+            SettingId::VoiceProfile(i) => {
+                if self.voice_profile_setting(i as usize, change) {
+                    return;
+                }
+            }
+            SettingId::VoiceAskWho => self.config.voice.ask_who = flip(self.config.voice.ask_who),
             SettingId::VoiceMatch => self.config.voice.match_at = settings::slider_value(self.config.voice.match_at as f32, change, crate::voice::MATCH_AT).round() as u32,
             SettingId::VoiceInterrupt => self.config.voice.interrupt = flip(self.config.voice.interrupt),
             SettingId::VoiceOf(i) => {
@@ -13143,6 +13152,7 @@ impl App {
                 self.show_files(&dir.join("assistant-files.png"), &dir.join("assistant-drop.png"));
                 self.show_input(&dir.join("assistant-input.png"));
                 self.show_voice(&dir.join("voice.png"), &dir.join("voice-approve.png"));
+                self.show_voice_profiles(&dir.join("settings-voice-profiles.png"));
                 // Caps Lock's notice, as a key typed into the pane with it on
                 // brings it.
                 self.caps.typed(Some(true), None, Instant::now());

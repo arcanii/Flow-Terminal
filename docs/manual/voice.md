@@ -138,21 +138,76 @@ to fetch it (**Fetch**, or **Not now**, which turns voice mode off).
 Then Flow learns your voice: the strip shows four sentences, and you
 read each aloud in turn. One that's too short, or doesn't sound like the
 ones before, is asked for again. What Flow keeps is a voiceprint, numbers
-that say what your voice sounds like, in `voiceprint.json` beside
-config.toml, readable by you alone and never sent anywhere.
+that say what your voice sounds like, as your [voice
+profile](#voice-profiles), named Me until you rename it, in
+`voice-profiles.json` beside config.toml, readable by you alone and never
+sent anywhere. (A voice Flow learned before profiles, in
+`voiceprint.json`, becomes that first profile by itself.)
 
-From then on each thing said is weighed against it. A voice that isn't
-yours is left, and the strip says so for a moment. Speaking over a
+From then on each thing said is weighed against the voice profile in
+use. A voice that isn't its is asked about (below), or, with **Ask who's
+speaking** off, left, the strip saying so for a moment. Speaking over a
 reading stops it about a second in, once Flow has heard it's you; a
 word too short for that ("stop") stops it when you finish. A word or
 two is harder to tell than a sentence, so a short "yes" may need saying
 again.
 
-Settings' **Your voice** learns it again (the old voiceprint kept until
-the new one's done) or forgets it (**Forget**, pressed twice). **Voice
-match** says how like your voice a turn must sound: higher leaves more
-of the TV out, but may leave you out too when you're far from the
-microphone or have a cold.
+**Voice match** says how like the voice in use a turn must sound: higher
+leaves more of the TV out, but may leave you out too when you're far
+from the microphone or have a cold.
+
+### Voice profiles
+
+![Settings' Voice with three voice profiles, one in use, and the hint of the one chosen](../screenshots/settings-voice-profiles.png)
+
+Several people can use Flow by voice, each with a voice profile of their
+own: their voice, learned from four sentences, and the voices replies are
+read in, the languages heard, **Send after** and **Read replies aloud** as
+they like them. Settings' **Voice profiles** adds one: **Add a voice…**
+asks for a name (other spellings after a comma, "Aki, アキ", for a name
+Whisper writes another way), then the person reads four sentences aloud,
+or says anything for a few seconds each, since Flow learns the voice,
+not the words. The new profile is then the one in use. Each profile's row
+has **Use**, **Learn again**, **Rename…** and **Forget** (pressed twice).
+While a profile is in use, the settings it keeps are its own: change the
+English voice, and it's that person's English voice.
+
+**Switching by voice:** say "this is Sam", "it's Sam" or "switch to Sam"
+("Flow, this is Sam" when Listen is When called by name; "サムです" in
+Japanese). Flow asks Sam to say a phrase back ("Sam, please say: Seven
+blue lanterns drift down the river.") and switches only where the phrase
+is said in Sam's voice, more like Sam's than anyone else's. Then it says
+hello in Sam's reading voice. A TV saying "this is Sam" switches nothing,
+since the phrase isn't said, and someone else saying it is told it didn't
+sound like Sam. "Switch profiles", with no name, switches to whoever says
+the phrase. While a card waits, a switch waits for its answer.
+
+**Who's speaking?** With Only my voice on, a voice that isn't the profile
+in use's isn't simply left: Flow asks.
+- Where it sounds like another profile's: "You sound like Aki. Is this
+  Aki speaking?" A yes in Aki's voice switches to Aki at once.
+- Otherwise: "The last person speaking doesn't sound like Sam. Who is
+  speaking?" Answer with a name ("it's Aki"), which then takes the
+  phrase as a switch does; or "it's me", and if your voice has only
+  changed (a cold, another microphone), saying the phrase confirms it's
+  you, and Flow learns that sound of your voice for next time; or
+  "nobody", "that's the TV", which stops Flow asking about other voices
+  until voice mode next comes on. A name Flow has no profile for is
+  told where profiles are added.
+- What was said waits for the answer, and goes in as that person's
+  message once it's settled. No answer in 20 seconds, and it's dropped,
+  and Flow doesn't ask again for five minutes.
+- **Ask who's speaking**, in Settings, turns the asking off.
+
+**Not a lock.** A voice profile is a convenience, like a name on a mug,
+not a lock: Flow hearing that a voice sounds like Sam's doesn't prove
+it's Sam, and a recording of Sam, or someone whose voice is like Sam's,
+can pass. So a profile only chooses how Flow reads to you and listens to
+you. It unlocks nothing: no approvals voice mode doesn't already allow,
+no API keys, no settings outside Voice, and no files, memory or
+conversation of its own. Every profile shares the conversation, the
+assistant's memory and your instructions. With Only my voice, only the
+profile in use's voice answers a card.
 
 ### Another voice
 
@@ -259,8 +314,9 @@ Settings' **Voice** section, after the Assistant's (`[voice]` in
 | Microphone | `voice.microphone` | A microphone by its name, as `flow-listen --devices` lists them; empty, the system's default. |
 | Read replies aloud | `voice.read_aloud` | On at first. |
 | Listen | `voice.listen` | `always` (at first), `mine` (only turns in your own voice), `name` (only turns that begin with "Flow"), or `key` (only while Hold to Talk's key is held). |
-| Your voice | (`voiceprint.json`) | Shown for Only my voice: Learn, or Learn again and Forget (pressed twice). |
-| Voice match | `voice.match_at` | Shown for Only my voice: how alike a turn must be to your voice, in percent, from 25 to 70; 40 at first. |
+| Voice profiles | (`voice-profiles.json`) | Each person's voice and the settings they keep: Add a voice…, and each profile's Use, Learn again, Rename… and Forget (pressed twice). |
+| Voice match | `voice.match_at` | Shown for Only my voice: how alike a turn must be to the voice in use, in percent, from 25 to 70; 40 at first. |
+| Ask who's speaking | `voice.ask_who` | Shown for Only my voice: a voice that isn't the profile in use's is asked about. On at first. |
 | Speak to interrupt | `voice.interrupt` | Speaking while a reply's read stops it, and a card's question can be answered as it's asked (needs headphones). On at first. |
 | English voice | `voice.english` | The voice a reply in English is read in: empty (at first) for flow-say's own, else any of flow-say's voices (`af_heart`, `bm_george`, `ff_siwis`, …; `flow-say -v '?'` lists them), another language's reading English with its accent. The assistant changes it when you ask. |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`, `voice.portuguese`, `voice.hindi` | The voice a reply in that language is read in (`zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`, `hf_alpha` at first), any of flow-say's. |
@@ -284,13 +340,15 @@ While voice mode is on, the assistant is told so, and how it's set:
 what it hears, when your words are sent, whether replies are read and
 can be spoken over, and its voices. Each message you spoke (or dictated)
 says so to it, so it knows which were heard rather than typed, and that a
-name or a number may have been misheard.
+name or a number may have been misheard. With a voice profile in use,
+it's told whose, and each spoken message names it, as a guess from a
+voice that changes nothing anyone may do.
 
 ## What to keep in mind
 
 Unless Listen is Only my voice, a voice in the room, a video or a call,
 is heard as yours; with it, a voice much like yours, or a recording of
-you, still may be. What's heard
+you, still may be, and the same is true of a voice profile's match. What's heard
 shows before it's sent, cards are read aloud before a yes counts, and high
 risk needs two; headphones keep flow-say's voice and others out of the
 microphone. Whisper mishears names, numbers and codes most of all, so

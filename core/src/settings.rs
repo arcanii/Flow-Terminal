@@ -176,9 +176,14 @@ pub enum SettingId {
     VoiceMicrophone,
     VoiceReadAloud,
     VoiceListen,
-    /// The user's voice, learned for "Only my voice": Learn, Forget.
-    VoiceYours,
+    /// The voice profiles (`docs/design/voice-profiles.md`): how many,
+    /// which is in use, and Add a voice….
+    VoiceProfiles,
+    /// A voice profile, by its place: Use, Learn again, Rename…, Forget.
+    VoiceProfile(u8),
     VoiceMatch,
+    /// In "mine", another voice asked about.
+    VoiceAskWho,
     VoiceInterrupt,
     /// The voice replies in a language are read in: its place in
     /// `voice::SPOKEN`.
@@ -499,6 +504,10 @@ pub enum Named {
     /// The client ID registered for Flow with a server's sign-in, by the
     /// server's name; left empty, Flow registers itself.
     ClientId(String),
+    /// A voice profile's name, before its voice is learned.
+    VoiceProfile,
+    /// Voice profile `i`'s name and other spellings, afresh.
+    VoiceProfileRename(usize),
 }
 
 impl Naming {
@@ -524,6 +533,18 @@ impl Naming {
         Naming { name: current.unwrap_or_default().to_string(), what: Named::ClientId(server.to_string()), taken: Vec::new() }
     }
 
+    /// A box for a new voice profile's name, with the names there already
+    /// (`docs/design/voice-profiles.md`).
+    pub fn voice_profile(taken: Vec<String>) -> Self {
+        Naming { name: String::new(), what: Named::VoiceProfile, taken }
+    }
+
+    /// A box for voice profile `i`'s name, holding it and its other
+    /// spellings, with the other profiles' names taken.
+    pub fn voice_profile_rename(i: usize, now: String, taken: Vec<String>) -> Self {
+        Naming { name: now, what: Named::VoiceProfileRename(i), taken }
+    }
+
     /// The name, as it's saved.
     pub fn chosen(&self) -> &str {
         self.name.trim()
@@ -541,6 +562,8 @@ impl Naming {
             Named::Theme(_) => "theme_name",
             Named::Server => "server_name",
             Named::ClientId(_) => "client_id_name",
+            Named::VoiceProfile => "voice_profile_name",
+            Named::VoiceProfileRename(_) => "voice_profile_rename",
         }
     }
 }
@@ -1755,9 +1778,39 @@ pub struct Tally {
     /// The microphones `flow-listen --devices` listed, for Voice's
     /// Microphone row.
     pub microphones: Vec<String>,
-    /// The user's voice learned, from how many sentences, for Voice's Your
-    /// voice row.
-    pub voice_learned: Option<usize>,
+    /// The voice profiles, for Voice's rows.
+    pub voice_profiles: Vec<VoiceProfileRow>,
+}
+
+/// A voice profile as Settings shows it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VoiceProfileRow {
+    pub name: String,
+    /// Other spellings it's heard as.
+    pub also: Vec<String>,
+    /// The sentences it was learned from, and the turns reconfirmed since.
+    pub sentences: usize,
+    pub later: usize,
+    pub in_use: bool,
+}
+
+/// What a voice profile's row does, by its buttons: Use where it isn't in
+/// use, then Learn again, Rename… and Forget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileAct {
+    Use,
+    Again,
+    Rename,
+    Forget,
+}
+
+/// A profile's buttons, in their order.
+pub fn profile_acts(profile: &VoiceProfileRow) -> Vec<ProfileAct> {
+    let mut acts = vec![ProfileAct::Again, ProfileAct::Rename, ProfileAct::Forget];
+    if !profile.in_use {
+        acts.insert(0, ProfileAct::Use);
+    }
+    acts
 }
 
 /// Settings' MCP servers: each server in `mcp-servers.json`, how it stands
@@ -2016,7 +2069,7 @@ impl SkillsView {
 /// The menu's rows for the current config. `grid` is what the window
 /// holds at the text size in use, where it's known.
 pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profiles: &[ShellProfile], auto_mode: bool, has_key: bool, tally: Tally) -> Vec<Entry> {
-    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers, microphones, voice_learned } = tally;
+    let Tally { usage, since, history_kept, update_checks, efficient_for, on_tab, on_pane, hotkey_failed, no_hotkey, no_on_top, hotkey_pressing, apps, catalog_age, apps_checking, key_wait, memory_kept, instruction_lines, skills, outside, servers, microphones, voice_profiles } = tally;
     let fx = &cfg.fx;
     let shell_index = profiles.iter().position(|p| p.id == cfg.shell.default).unwrap_or(0);
     let clouds = fx.style == "clouds" || !STYLES.contains(&fx.style.as_str());
@@ -2241,7 +2294,7 @@ pub fn entries(cfg: &Config, fonts: &FontChoices, grid: Option<TextGrid>, profil
         (Section::Text, text),
         (Section::Crt, crt_rows(cfg)),
         (Section::Assistant, assistant_rows(cfg, auto_mode, has_key, usage, since, memory_kept, instruction_lines)),
-        (Section::Voice, voice_rows(cfg, &microphones, voice_learned)),
+        (Section::Voice, voice_rows(cfg, &microphones, &voice_profiles)),
         (Section::Skills, skills_rows(cfg, &skills)),
         (Section::OutsideApps, outside_rows(cfg, &outside)),
         (Section::McpServers, servers_rows(cfg, &servers)),
@@ -2383,6 +2436,7 @@ pub fn config_key(id: SettingId) -> Option<String> {
         VoiceReadAloud => concat!("voice", ".read_aloud"),
         VoiceListen => concat!("voice", ".listen"),
         VoiceMatch => concat!("voice", ".match_at"),
+        VoiceAskWho => concat!("voice", ".ask_who"),
         VoiceInterrupt => concat!("voice", ".interrupt"),
         VoiceOf(i) => return crate::voice::SPOKEN.get(i as usize).map(|s| format!("voice.{}", s.key)),
         // Put together, so the words' test doesn't take it for one of
@@ -2410,8 +2464,8 @@ pub fn config_key(id: SettingId) -> Option<String> {
         ServersFile | ServerHow(_) | ServerAuth(_) => return None,
         Skill(_) => "ai.skills_off",
         Section(_) | ThemeGallery | FitScreen | FitText | PresetFile | CrtPreset | TokenUsage | ApiKey | MemoryKept | Instructions | Skills | HistoryKept | About | Restart | UpdateChecks | AppsCatalog | App(_) => return None,
-        // Kept in voiceprint.json, not the config.
-        VoiceYours => return None,
+        // Kept in voice-profiles.json, not the config.
+        VoiceProfiles | VoiceProfile(_) => return None,
     };
     Some(key.to_string())
 }
@@ -2923,7 +2977,7 @@ fn crt_rows(cfg: &Config) -> Vec<Entry> {
 /// The Assistant section: who answers, how, and with which key.
 /// Voice's rows (`config::VoiceConfig`), the microphone's choices being
 /// those `flow-listen --devices` listed, after the system's default.
-fn voice_rows(cfg: &Config, microphones: &[String], learned: Option<usize>) -> Vec<Entry> {
+fn voice_rows(cfg: &Config, microphones: &[String], profiles: &[VoiceProfileRow]) -> Vec<Entry> {
     let voice = &cfg.voice;
     let send_after = {
         let label = |secs: f32| if secs <= 0.0 { words("voice_send_after", "enter").to_string() } else { format!("{secs} s") };
@@ -2967,17 +3021,45 @@ fn voice_rows(cfg: &Config, microphones: &[String], learned: Option<usize>) -> V
             Control::Choice { options: crate::voice::LISTEN_MODES.iter().map(|m| words("voice_listen", m).to_string()).collect(), index }
         }),
     ];
-    // Only my voice: the voice learned, and how alike a turn must be.
-    if voice.listen == "mine" {
-        let (text, actions) = match learned {
-            Some(n) => (tf("settings.voice_yours.value", &[("n", &n)]), vec![words("voice_yours", "again"), words("voice_yours", "forget")]),
-            None => (words("voice_yours", "none").to_string(), vec![words("voice_yours", "learn")]),
+    // The voice profiles, in any Listen mode: they choose the reading
+    // voices whatever's heard.
+    let in_use = profiles.iter().find(|p| p.in_use);
+    let text = match (profiles.len(), in_use) {
+        (0, _) => words("voice_profiles", "none").to_string(),
+        (n, Some(p)) => tf("settings.voice_profiles.value", &[("n", &n), ("name", &p.name)]),
+        (n, None) => tf("settings.voice_profiles.none_in_use", &[("n", &n)]),
+    };
+    rows.push(row(SettingId::VoiceProfiles, "voice_profiles", words("voice_profiles", "hint"), Control::Item { text, actions: vec![words("voice_profiles", "add")] }));
+    for (i, profile) in profiles.iter().enumerate() {
+        // Room for its four buttons: the count goes in its hint.
+        let text = match profile.in_use {
+            true => words("voice_profile", "in_use").to_string(),
+            false => String::new(),
         };
-        rows.push(row(SettingId::VoiceYours, "voice_yours", words("voice_yours", "hint"), Control::Item { text, actions }));
+        let actions = profile_acts(profile)
+            .into_iter()
+            .map(|act| match act {
+                ProfileAct::Use => words("voice_profile", "use"),
+                ProfileAct::Again => words("voice_profile", "again"),
+                ProfileAct::Rename => words("voice_profile", "rename"),
+                ProfileAct::Forget => words("voice_profile", "forget"),
+            })
+            .collect();
+        let learned = tf("settings.voice_profile.learned", &[("n", &(profile.sentences + profile.later))]);
+        let mut hint = format!("{learned} {}", words("voice_profile", "hint"));
+        if !profile.also.is_empty() {
+            hint = format!("{} {hint}", tf("settings.voice_profile.also", &[("names", &profile.also.join(", "))]));
+        }
+        rows.push(Entry::Setting(Row { id: SettingId::VoiceProfile(i as u8), label: interned(&profile.name), hint, control: Control::Item { text, actions } }));
+    }
+    // Only my voice: how alike a turn must be, and another voice asked about.
+    if voice.listen == "mine" {
         rows.push(row(SettingId::VoiceMatch, "voice_match", words("voice_match", "hint"), slider(crate::voice::MATCH_AT, voice.match_at as f32, format!("{}%", voice.match_at))));
+        rows.push(row(SettingId::VoiceAskWho, "voice_ask_who", words("voice_ask_who", "hint"), Control::Toggle(voice.ask_who)));
     }
     rows.push(row(SettingId::VoiceInterrupt, "voice_interrupt", words("voice_interrupt", "hint"), Control::Toggle(voice.interrupt)));
-    rows.into_iter()
+    let rows: Vec<Entry> = rows
+        .into_iter()
     .chain(crate::voice::SPOKEN.iter().enumerate().map(|(i, language)| {
         // English's own voice first, flow-say's own; then each the language has.
         let own = language.key == "english";
@@ -3001,7 +3083,19 @@ fn voice_rows(cfg: &Config, microphones: &[String], learned: Option<usize>) -> V
         let name = format!("voice_{}", language.key);
         row(SettingId::VoiceOf(i as u8), &name, words(&name, "hint"), Control::Choice { options: options.into(), index })
     }))
-    .collect()
+    .collect();
+    // The rows a profile keeps say whose they are while one's in use.
+    let Some(profile) = in_use else { return rows };
+    let theirs = tf("settings.voice_profile.theirs", &[("name", &profile.name)]);
+    rows.into_iter()
+        .map(|entry| match entry {
+            Entry::Setting(mut row) if config_key(row.id).is_some_and(|k| crate::voice::profiles::PROFILE_KEYS.contains(&k.as_str())) => {
+                row.hint = format!("{} {theirs}", row.hint);
+                Entry::Setting(row)
+            }
+            entry => entry,
+        })
+        .collect()
 }
 
 fn assistant_rows(cfg: &Config, auto_mode: bool, has_key: bool, usage: Usage, since: u64, (facts, tasks): (usize, usize), lines: usize) -> Vec<Entry> {
@@ -3810,26 +3904,48 @@ mod tests {
     }
 
     #[test]
-    fn only_my_voice_shows_the_voice_learned_and_how_alike_a_turn_must_be() {
+    fn voice_profiles_show_in_any_listen_mode_and_only_my_voice_how_alike_a_turn_must_be() {
         crate::i18n::set_language("en", &[]);
         let mut cfg = Config::default();
-        let ids = |cfg: &Config| voice_rows(cfg, &[], None).into_iter().filter_map(|e| if let Entry::Setting(row) = e { Some(row.id) } else { None }).collect::<Vec<_>>();
-        assert!(!ids(&cfg).contains(&SettingId::VoiceYours) && !ids(&cfg).contains(&SettingId::VoiceMatch));
+        let ids = |cfg: &Config, profiles: &[VoiceProfileRow]| voice_rows(cfg, &[], profiles).into_iter().filter_map(|e| if let Entry::Setting(row) = e { Some(row.id) } else { None }).collect::<Vec<_>>();
+        assert!(ids(&cfg, &[]).contains(&SettingId::VoiceProfiles));
+        assert!(!ids(&cfg, &[]).contains(&SettingId::VoiceMatch) && !ids(&cfg, &[]).contains(&SettingId::VoiceAskWho));
         cfg.voice.listen = "mine".into();
-        assert!(ids(&cfg).contains(&SettingId::VoiceMatch));
-        let yours = |learned| {
-            voice_rows(&cfg, &[], learned)
+        assert!(ids(&cfg, &[]).contains(&SettingId::VoiceMatch) && ids(&cfg, &[]).contains(&SettingId::VoiceAskWho));
+        let item = |cfg: &Config, profiles: &[VoiceProfileRow], id: SettingId| {
+            voice_rows(cfg, &[], profiles)
                 .into_iter()
                 .find_map(|e| match e {
-                    Entry::Setting(Row { id: SettingId::VoiceYours, control: Control::Item { text, actions }, .. }) => Some((text, actions)),
+                    Entry::Setting(Row { id: found, label, control: Control::Item { text, actions }, .. }) if found == id => Some((label, text, actions)),
                     _ => None,
                 })
                 .unwrap()
         };
-        assert_eq!(yours(None), ("Not learned yet".to_string(), vec!["Learn"]));
-        assert_eq!(yours(Some(4)), ("Learned from 4 sentences".to_string(), vec!["Learn again", "Forget"]));
+        assert_eq!(item(&cfg, &[], SettingId::VoiceProfiles), ("Voice profiles", "None yet".to_string(), vec!["Add a voice…"]));
+        let sam = VoiceProfileRow { name: "Sam".into(), also: Vec::new(), sentences: 4, later: 2, in_use: true };
+        let aki = VoiceProfileRow { name: "Aki".into(), also: vec!["アキ".into()], sentences: 4, later: 0, in_use: false };
+        let both = [sam.clone(), aki.clone()];
+        cfg.voice.listen = "always".into();
+        assert_eq!(item(&cfg, &both, SettingId::VoiceProfiles).1, "2, Sam's in use");
+        assert_eq!(item(&cfg, &both, SettingId::VoiceProfile(0)), ("Sam", "In use".to_string(), vec!["Learn again", "Rename…", "Forget"]));
+        assert_eq!(item(&cfg, &both, SettingId::VoiceProfile(1)), ("Aki", String::new(), vec!["Use", "Learn again", "Rename…", "Forget"]));
+        assert_eq!(profile_acts(&aki), [ProfileAct::Use, ProfileAct::Again, ProfileAct::Rename, ProfileAct::Forget]);
+        // The rows a profile keeps say whose they are; the computer's don't.
+        let hint = |id: SettingId| {
+            voice_rows(&cfg, &[], &both).into_iter().find_map(|e| match e {
+                Entry::Setting(row) if row.id == id => Some(row.hint),
+                _ => None,
+            })
+        };
+        assert!(hint(SettingId::VoiceProfile(0)).unwrap().starts_with("Learned from 6 sentences."));
+        assert!(hint(SettingId::VoiceProfile(1)).unwrap().starts_with("Also heard as アキ. Learned from 4 sentences."));
+        assert!(hint(SettingId::VoiceSendAfter).unwrap().contains("Sam's"));
+        assert!(hint(SettingId::VoiceOf(0)).unwrap().contains("Sam's"));
+        assert!(!hint(SettingId::VoiceListen).unwrap().contains("Sam's") && !hint(SettingId::VoiceApprove).unwrap().contains("Sam's"));
         assert_eq!(config_key(SettingId::VoiceMatch).as_deref(), Some(concat!("voice", ".match_at")));
-        assert_eq!(config_key(SettingId::VoiceYours), None);
+        assert_eq!(config_key(SettingId::VoiceAskWho).as_deref(), Some(concat!("voice", ".ask_who")));
+        assert_eq!(config_key(SettingId::VoiceProfiles), None);
+        assert_eq!(config_key(SettingId::VoiceProfile(0)), None);
     }
 
     #[test]
@@ -3837,7 +3953,7 @@ mod tests {
         crate::i18n::set_language("en", &[]);
         let mut cfg = Config::default();
         let choice = |cfg: &Config, key: &str| {
-            voice_rows(cfg, &[], None)
+            voice_rows(cfg, &[], &[])
                 .into_iter()
                 .find_map(|entry| match entry {
                     Entry::Setting(Row { id: SettingId::VoiceOf(i), control: Control::Choice { options, index }, .. }) if crate::voice::SPOKEN[i as usize].key == key => Some((options.to_vec(), index)),

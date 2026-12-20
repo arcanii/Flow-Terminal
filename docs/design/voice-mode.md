@@ -247,7 +247,8 @@ and apart for another's; Flow compares them by their cosine.
   (`voice::Voiceprint`, its model named, so one from another model isn't
   compared; written whole then renamed, 0600; `keep_voiceprint`,
   `read_voiceprint`), and the mean of them is the user's voice
-  (`Voiceprint::likeness`). Settings' **Your voice** learns it again (the
+  (`Voiceprint::likeness`; from 2026-12-20 the first voice profile,
+  `docs/design/voice-profiles.md`). Settings' **Your voice** learns it again (the
   old kept until the new is, `App::learn_voice`) or forgets it (pressed
   twice, `forget_voice`).
 - **A turn** asked for with `voices` (`Voice::asked_voices`, from
@@ -660,7 +661,7 @@ under `[voice]` (`config::VoiceConfig`):
 | Microphone | `voice.microphone` | the system's default, then each `flow-listen --devices` lists, read as Settings opens on a `flow-voice-devices` thread |
 | Read replies aloud | `voice.read_aloud` | on |
 | Listen | `voice.listen` | Always (at first), Only my voice, When called by name, While a key is held |
-| Your voice (Only my voice) | `voiceprint.json` | Learn, or Learn again and Forget (pressed twice) |
+| Voice profiles | `voice-profiles.json` | Add a voice…, each profile's Use, Learn again, Rename… and Forget (`docs/design/voice-profiles.md`) |
 | Voice match (Only my voice) | `voice.match_at` | 25 to 70 %, 40 at first |
 | Speak to interrupt | `voice.interrupt` | on |
 | English voice | `voice.english` | flow-say's own (empty, at first), then its 28 English voices |
@@ -727,8 +728,9 @@ memory alone.
 ## Left for later
 
 - Windows' and Linux's screen lock, as above.
-- Only my voice: several people's voices learned; the voiceprint brought
-  up to date from turns that were surely the user's.
+- Only my voice: several people's voices learned, and a voice brought up
+  to date from turns that were surely theirs: built as voice profiles
+  (`docs/design/voice-profiles.md`, 2026-12-20).
 - From flow-listen's backlog: echo cancellation on Windows and Linux
   (speexdsp's or WebRTC's), and with a microphone chosen other than the
   default; words shown while speaking; replies read as they come.

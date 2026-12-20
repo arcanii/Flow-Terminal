@@ -871,7 +871,7 @@ mod prompt_tests {
         let off = system_prompt(&settings);
         assert!(!off.contains("Voice mode is on") && !off.contains("end_voice_mode"), "{off}");
         settings.voice = true;
-        settings.voice_told = crate::voice::settings_told(&crate::config::VoiceConfig::default());
+        settings.voice_told = crate::voice::settings_told(&crate::config::VoiceConfig::default(), None);
         let on = system_prompt(&settings);
         assert!(on.contains("Voice mode is on:") && on.contains("<voice> line") && on.contains("end_voice_mode"), "{on}");
         assert!(on.contains("Voice settings now") && on.contains("voice.send_after"), "{on}");

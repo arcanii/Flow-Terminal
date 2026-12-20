@@ -149,7 +149,7 @@ cargo run --release --example make_movie -- <dir>/oil oil.webp
   The current pictures were made on Windows, except `style-rain.png` (a
   downpour, `SHOWCASE_RAIN`),
   `style-water-below.png`, `style-none.png`, `style-crt.png`, `key.png`, `new-tab.png`, `tab-card.png`, `resources.png`, `settings.png`,
-  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png`, `panel-height.png`, `voice.png`, `voice-approve.png` and `tear-out.png` (macOS, scaled to 1650 × 1050
+  `settings-font.png`, `settings-apps.png`, `settings-skills.png`, `theme-gallery.png`, `find.png`, `palette.png`, `split.png`, `history.png`, `help.png`, `model.png`, `theme-home.webp`, `theme-green.png`, `theme-instruments.png`, `theme-amiga.png`, `settings-mcp.png`, `mcp-ask.png`, `settings-mcp-servers.png`, `mcp-call.png`, `mcp-ask-form.png`, `mcp-ask-link.png`, `assistant-files.png`, `assistant-drop.png`, `assistant-input.png`, `assistant-models.png`, `tab-sidebar.png`, `tab-sidebar-pinned.png`, `panel-height.png`, `voice.png`, `voice-approve.png`, `settings-voice-profiles.png` and `tear-out.png` (macOS, scaled to 1650 × 1050
   from a 2× screen, but `new-tab.png`, `tab-card.png` and `resources.png`,
   kept at 2200 × 1400, and `tear-out.png`, two windows at half size side
   by side, 2344 × 860 as the snapshot makes it). `theme-home.webp` is the
@@ -3705,11 +3705,10 @@ flow-listen's voiceprints, `Told::Voice` early and `Heard`'s `voice`,
 asked with `listen`'s `voices`, `Voice::asked_voices`; the voice model
 fetched on the user's yes, `FETCH_VOICES`, `voice_needs_voices`; the
 user's voice learned from four sentences read aloud, `Learning`,
-`voice::learn`, `voice_learned`, kept as `voiceprint.json`,
-`voice::Voiceprint`, `keep_voiceprint`; each turn weighed,
-`voice_is_mine`, `voice.match_at`; a reading stopped once the voice is
-theirs, `mine_pending`, `voice_early`; Settings' `VoiceYours`, Learn
-and Forget, `VoiceMatch`; by name: `voice::called`,
+`voice::learn`, `voice_learned`, kept as the voice profile in use; each
+turn weighed, `voice_is_mine`, `voice.match_at`; a reading stopped once
+the voice is theirs, `mine_pending`, `voice_early`; Settings'
+`VoiceMatch`; by name: `voice::called`,
 `voice_called`, `over_pending`; or while Hold to Talk's key is held:
 `Command::HoldToTalk`, `Talk`, `Now::key_mode`), the microphone open from Talk until it's turned off
 (`voice::wants`; what's heard dropped while Flow reads where speaking
@@ -3739,7 +3738,33 @@ the like alone (`voice::ends_voice`, card answers too) or the assistant's
 its reply's read) ends voice mode once Flow has said `voice.said_off`
 (`Ending`, `end_voice_by_voice`), nothing heard meanwhile (`Now::ending`);
 voice mode turning on and off, and each spoken message's length, go to the
-log at info. Settings' Voice (`Section::Voice`, `voice_rows`,
+log at info. Voice profiles (`docs/design/voice-profiles.md`,
+`core/src/voice/profiles.rs`, agreed 2026-12-20): several people's
+voices, `voice-profiles.json` beside config.toml (`Profiles`, `Profile`:
+a name, its other spellings, the four learned voiceprints and `later`
+ones, at most `LATER_KEPT`, and `ProfileVoice`, the `PROFILE_KEYS` it
+keeps of `[voice]`; `read_profiles`, which takes the `voiceprint.json`
+of a Flow before them in as the first, "Me", `voice.profile.me`, and
+`keep_profiles`, 0600), one in use and worn on `[voice]` as a theme is
+(`Profiles::wear`, `keep`, `App::voice_profiles`, `wear_voice_profile`,
+`keep_voice_profile` from `save_config`), so everything else reads
+`[voice]` as before. Switched by voice ("this is Sam",
+`profiles::switch_asked`, caught before Only my voice drops a turn,
+`voice_switch_asked`): a phrase said back (`voice.switch.phrase.*`,
+`pick_phrase`, `said_phrase`, `Switching`, `start_switch`,
+`voice_switch_heard`) weighed against every profile (`switch_to`,
+`SWITCH_AT`, `SWITCH_AHEAD`; Voice match's bar to reconfirm the one in
+use, which is then adjusted, `Profile::adjust`). In Only my voice,
+another voice is asked about (`voice.ask_who`, `voice_ask_who`,
+`WhoAsk`, `Unclaimed`, `sounds_like`, `who_answer`, `Who`,
+`voice_who_heard`, `WhoAsks` keeping a TV from being asked about
+again), its words waiting for the answer. The assistant is told whose
+profile is in use (`settings_told`'s speaker, `Said::told`'s `SpokenBy`),
+never as proof: a profile unlocks nothing. Settings' `VoiceProfiles`
+(Add a voice…, `Named::VoiceProfile`), `VoiceProfile(i)`
+(`ProfileAct`: Use, Learn again, Rename…, `Named::VoiceProfileRename`,
+Forget pressed twice) and `VoiceAskWho`; `Learn` says whose voice a
+`Learning` is for. Settings' Voice (`Section::Voice`, `voice_rows`,
 `[voice]`, the microphones from `flow-listen --devices` as Settings
 opens), which `flow-settings` never sees; help's `Page::Voice`, the
 manual's `voice.md`. Never in an elevated Flow, a guest or a snapshot,

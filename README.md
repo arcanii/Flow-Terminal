@@ -144,6 +144,9 @@ see every command. It uses Claude, GPT or Gemini, with your own key.
   tokens you give it.
 - **[Talk to it](docs/manual/voice.md)** and hear it answer, on your own
   computer: say yes or no to what it asks, and twice for anything risky.
+  Each person at the computer [has a voice of their
+  own](docs/manual/voice.md#voice-profiles), read to in the voices and
+  languages they like.
 - **`/undo`** puts back the files a task changed.
 - **[MCP servers](docs/manual/assistant.md#mcp-servers)** let it reach your other tools.
 
@@ -385,8 +388,8 @@ screen shows secrets.
   where it works, files, your instructions and skills, MCP servers, helpers,
   working on its own, memory, and the token cap.
 - [Voice mode](docs/manual/voice.md): talking with the assistant and
-  hearing its replies, approving by voice, and dictation, through
-  flow-listen and flow-say.
+  hearing its replies, approving by voice, voice profiles for several
+  people, and dictation, through flow-listen and flow-say.
 - [Outside apps: MCP](docs/manual/outside-apps.md): Claude Code, Claude
   Desktop or Cursor using Flow's tabs through `flow-mcp`.
 

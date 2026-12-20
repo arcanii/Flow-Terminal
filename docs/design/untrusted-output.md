@@ -479,6 +479,18 @@ high-risk command. What's heard shows before it goes, cards are read
 aloud first, and headphones keep flow-say's voice and others out of the
 microphone; approving by voice can be turned off in Settings.
 
+**Voice profiles** (`docs/design/voice-profiles.md`, 2026-12-20). A
+profile's match is taken only as far as a voice sounds like that
+person's: a recording, or a voice alike enough, passes. So a profile
+unlocks nothing: it chooses the reading voices, the languages heard and
+the pacing, never approvals, keys or settings outside Voice, and every
+profile shares the conversation and the memory. Switching by voice needs
+a phrase said back, so a TV naming someone switches nothing, and a
+voice asked about ("who is speaking?") has its words wait, reaching the
+model only once someone's said whose they are. The name a profile has is
+the user's own words, put in the model's context through
+`untrusted::one_line`.
+
 ## What it leaves
 
 All of the above in one place:

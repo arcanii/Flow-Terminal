@@ -3,15 +3,18 @@
 //! it's on, the words it hears put in the panel's input and sent after a
 //! pause, the replies read aloud by flow-say, a card's question asked and
 //! its yes or no heard (high risk's twice), dictation at the input's caret,
-//! a reply's reading stopped by speaking over it, the user's own voice
-//! learned and listened for alone (`voice.listen` "mine"), and the stops:
-//! put away, the screen locked, nobody speaking, the microphone's errors.
+//! a reply's reading stopped by speaking over it, each person's voice
+//! learned as a voice profile and the one in use listened for alone
+//! (`voice.listen` "mine"), switched by voice and another voice asked
+//! about (`docs/design/voice-profiles.md`), and the stops: put away, the
+//! screen locked, nobody speaking, the microphone's errors.
 
 use std::collections::VecDeque;
 
 use winit::keyboard::PhysicalKey;
 
 use super::*;
+use crate::voice::profiles::{self, Profiles, SpokenBy, SwitchAsk, Who};
 use crate::voice::{self as listen, Asking, Next, Purpose, Told};
 
 /// How often the screen's lock is looked at while voice mode is on.
@@ -156,33 +159,87 @@ pub(super) struct Voice {
     /// The listen asked for voiceprints: what it hears is weighed by whose
     /// voice it's in.
     asked_voices: bool,
-    /// The user's voice, as Flow learned it (`voice.listen` "mine").
-    print: Option<listen::Voiceprint>,
-    /// Flow learning the user's voice, sentence by sentence.
+    /// Flow learning a voice, sentence by sentence.
     learning: Option<Learning>,
+    /// A switch of voice profile asked for, waiting for its phrase to be
+    /// said back.
+    switching: Option<Switching>,
+    /// Another voice asked about ("who is speaking?"), waiting for the
+    /// answer.
+    who: Option<WhoAsk>,
+    /// When another voice may be asked about.
+    who_asks: profiles::WhoAsks,
     /// The turn being heard began as Flow read, in "mine" mode: the reading
     /// stops once its voice is the user's, by its first voiceprint or, for
     /// a turn too short for one, by its last.
     mine_pending: bool,
     /// When a turn not in the user's voice was last left, for the strip.
     not_mine_at: Option<Instant>,
-    /// How the words in the input came, told the assistant as they're sent.
+    /// How the words in the input came, and under whose voice profile,
+    /// told the assistant as they're sent.
     spoken: Option<listen::Said>,
+    spoken_by: Option<SpokenBy>,
     /// Voice mode ending, asked by voice.
     ending: Ending,
     /// The voice settings last told the assistant (`settings_told`).
     told: String,
 }
 
-/// Flow learning the user's voice: the voiceprints of the sentences read
-/// so far, what the last one lacked (the strip's words), and how many in a
+/// Flow learning a voice: whose, the voiceprints of the sentences read so
+/// far, what the last one lacked (the strip's words), and how many in a
 /// row were unlike those before; a second starts it over, since the first
 /// may have been someone else.
-#[derive(Default)]
 struct Learning {
+    learn: Learn,
     prints: Vec<Vec<f32>>,
     note: Option<&'static str>,
     unlike: u8,
+}
+
+/// Whose voice is learned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Learn {
+    /// The first, as Only my voice comes on with none: "Me".
+    First,
+    /// A new profile, by the name typed in Settings.
+    New(String),
+    /// Profile `i`, afresh.
+    Again(usize),
+}
+
+impl Learning {
+    fn new(learn: Learn) -> Self {
+        Self { learn, prints: Vec::new(), note: None, unlike: 0 }
+    }
+}
+
+/// A switch of voice profile: the one named (none: whoever's voice it
+/// is), the profile in use reconfirmed (its bar Voice match's), the phrase
+/// to say back, how many times it was said in another voice, since when
+/// its prompt was read, and the words of a turn that waited for it.
+struct Switching {
+    to: Option<usize>,
+    reconfirm: bool,
+    phrase: String,
+    tries: u8,
+    since: Instant,
+    waiting: Option<Unclaimed>,
+}
+
+/// Another voice asked about: what it said, waiting until it's settled
+/// whose it is, the profile it sounded like, since when, and whether Flow
+/// has asked a second time.
+struct WhoAsk {
+    unclaimed: Unclaimed,
+    like: Option<usize>,
+    since: Instant,
+    again: bool,
+}
+
+/// A turn that waits for whose it is: its words and voiceprints.
+struct Unclaimed {
+    text: String,
+    prints: Vec<Vec<f32>>,
 }
 
 /// A piece read aloud: its words, and whether it's a card's question,
@@ -310,6 +367,7 @@ impl App {
             self.relayout();
             return false;
         };
+        self.read_voice_profiles();
         let waker = self.waker.clone();
         let number = next_number();
         let listener = match listen::Listener::start(&program, &self.config.voice.model, move |told| waker.send(UserEvent::Voice(number, told))) {
@@ -364,11 +422,14 @@ impl App {
             fetching_voices: false,
             voices_trouble: None,
             asked_voices: false,
-            print: listen::read_voiceprint(&listen::voiceprint_path()),
             learning: None,
+            switching: None,
+            who: None,
+            who_asks: profiles::WhoAsks::default(),
             mine_pending: false,
             not_mine_at: None,
             spoken: None,
+            spoken_by: None,
             ending: Ending::No,
             told: String::new(),
         });
@@ -391,7 +452,9 @@ impl App {
             v.read_to = entries;
             v.quiet_since = Instant::now();
             v.ending = Ending::No;
-            v.told = listen::settings_told(&self.config.voice);
+            v.told = listen::settings_told(&self.config.voice, self.voice_profiles.in_use_name());
+            // Asked about every voice afresh each time it comes on.
+            v.who_asks = profiles::WhoAsks::default();
         }
         log::info!("voice mode on");
         if listen::installed(listen::SAY, &crate::apps::dir()).is_none() {
@@ -447,6 +510,8 @@ impl App {
             v.to_say.clear();
             v.speaking = None;
             v.cut = None;
+            // A switch or who's speaking, given up with what Flow said of it.
+            (v.switching, v.who) = (None, None);
             if let Some(ask) = v.asking.as_mut() {
                 ask.left = true;
             }
@@ -483,6 +548,16 @@ impl App {
     /// (Enter, Fetch) or not (Not now, which ends voice mode).
     pub(super) fn voice_fetch(&mut self, yes: bool) {
         let voices = self.voice_needs_voices();
+        // Not now for a profile's switch or learning outside Only my voice:
+        // that alone is given up.
+        if !yes && voices && !self.voice_weighs() {
+            if let Some(v) = self.voice.as_mut() {
+                (v.switching, v.learning, v.who) = (None, None, None);
+            }
+            self.show_toast(t("voice.switch.no_model"));
+            self.request_redraw();
+            return;
+        }
         if !yes {
             self.stop_voice(Some(if voices { "voice.voices_declined" } else { "voice.off" }));
             return;
@@ -514,20 +589,29 @@ impl App {
         self.config.voice.listen == "mine" && self.voice.as_ref().is_some_and(|v| v.mode)
     }
 
-    /// Whether that needs the voice model, which flow-listen hasn't got.
-    fn voice_needs_voices(&self) -> bool {
-        self.voice_weighs() && self.voice.as_ref().is_some_and(|v| v.ready && !v.voices)
+    /// Whether the listen asks for voiceprints: Only my voice, or a voice
+    /// being learned or switched to in any mode.
+    fn voice_asks_voices(&self) -> bool {
+        self.voice_weighs() || self.voice.as_ref().is_some_and(|v| v.mode && (v.switching.is_some() || v.learning.is_some()))
     }
 
-    /// Whether `print`, a turn's voiceprint, is the user's voice; any turn
-    /// is where the listen didn't ask for voiceprints, and none is where it
-    /// did and none came, or no voice is learned.
+    /// Whether that needs the voice model, which flow-listen hasn't got.
+    fn voice_needs_voices(&self) -> bool {
+        self.voice_asks_voices() && self.voice.as_ref().is_some_and(|v| v.ready && !v.voices)
+    }
+
+    /// Whether `print`, a turn's voiceprint, is the voice profile in use's;
+    /// any turn is outside Only my voice, or where the listen didn't ask
+    /// for voiceprints, and none is where it did and none came, or no
+    /// profile is in use.
     fn voice_is_mine(&self, print: Option<&[f32]>) -> bool {
-        let Some(v) = self.voice.as_ref().filter(|v| v.asked_voices) else { return true };
-        let (Some(yours), Some(print)) = (v.print.as_ref(), print) else { return false };
-        let likeness = yours.likeness(print);
+        if !self.voice.as_ref().is_some_and(|v| v.asked_voices) || self.config.voice.listen != "mine" {
+            return true;
+        }
+        let (Some(i), Some(print)) = (self.voice_profiles.in_use(), print) else { return false };
+        let likeness = self.voice_profiles.profiles[i].likeness(print);
         let mine = likeness * 100.0 >= self.config.voice.match_at as f32;
-        log::debug!("a voice {:.0}% like the user's ({}% needed): {}", likeness * 100.0, self.config.voice.match_at, if mine { "theirs" } else { "not theirs" });
+        log::debug!("a voice {:.0}% like the profile in use's ({}% needed): {}", likeness * 100.0, self.config.voice.match_at, if mine { "theirs" } else { "not theirs" });
         mine
     }
 
@@ -554,9 +638,9 @@ impl App {
         }
     }
 
-    /// A sentence read aloud as Flow learns the user's voice: kept where
-    /// it's long enough and like those before it; once there are enough,
-    /// their voiceprints are kept and the user told.
+    /// A sentence read aloud as Flow learns a voice: kept where it's long
+    /// enough and like those before it; once there are enough, the voice is
+    /// kept as a profile and the user told.
     fn voice_learned(&mut self, text: &str, seconds: f32, voice: Option<Vec<f32>>) {
         let Some(v) = self.voice.as_mut() else { return };
         let Some(learning) = v.learning.as_mut() else { return };
@@ -565,76 +649,510 @@ impl App {
         let Some(print) = voice.filter(|_| text.chars().any(char::is_alphanumeric)) else { return };
         match listen::learn(&learning.prints, &print, seconds) {
             listen::Learned::Short => learning.note = Some("voice.strip.learn_short"),
-            listen::Learned::Unlike if learning.unlike > 0 => *learning = Learning { note: Some("voice.strip.learn_over"), ..Learning::default() },
+            listen::Learned::Unlike if learning.unlike > 0 => *learning = Learning { note: Some("voice.strip.learn_over"), ..Learning::new(learning.learn.clone()) },
             listen::Learned::Unlike => (learning.note, learning.unlike) = (Some("voice.strip.learn_unlike"), 1),
             listen::Learned::Kept => {
                 learning.prints.push(print);
                 (learning.note, learning.unlike) = (None, 0);
             }
         }
-        log::debug!("learning the user's voice: {} of {} sentences", learning.prints.len(), listen::LEARN_SENTENCES);
+        log::debug!("learning a voice: {} of {} sentences", learning.prints.len(), listen::LEARN_SENTENCES);
         if learning.prints.len() < listen::LEARN_SENTENCES {
             return;
         }
-        let print = listen::Voiceprint::new(std::mem::take(&mut learning.prints));
-        v.learning = None;
-        let path = listen::voiceprint_path();
-        let kept = listen::keep_voiceprint(&path, &print);
-        self.voice_learned = Some(print.prints.len());
-        if let Some(v) = self.voice.as_mut() {
-            v.print = Some(print);
-        }
-        match kept {
-            Ok(()) => self.show_toast(t("voice.learned")),
-            // Learned for now all the same.
-            Err(why) => {
-                log::warn!("couldn't keep the voiceprint at {}: {why}", path.display());
-                self.show_toast(tf("voice.error.keep_print", &[("error", &why)]));
+        let Some(Learning { learn, prints, .. }) = v.learning.take() else { return };
+        let (at, words) = match learn {
+            Learn::First | Learn::New(_) => {
+                let first = learn == Learn::First;
+                let name = match learn {
+                    Learn::New(name) => name,
+                    _ => t("voice.profile.me").to_string(),
+                };
+                match self.voice_profiles.add(&name, prints.clone(), &self.config.voice) {
+                    Ok(at) => (at, if first { t("voice.learned").to_string() } else { tf("voice.profile.learned", &[("name", &name)]) }),
+                    Err(why) => {
+                        self.show_toast(t(why.words()));
+                        return;
+                    }
+                }
             }
+            Learn::Again(at) => {
+                self.voice_profiles.relearn(at, prints.clone());
+                let name = self.voice_profiles.profiles.get(at).map(|p| p.name.clone()).unwrap_or_default();
+                (at, tf("voice.profile.learned_again", &[("name", &name)]))
+            }
+        };
+        self.keep_voice_profiles();
+        // One too like another's: a switch may not tell them apart.
+        match profiles::alike_profile(&self.voice_profiles.profiles, &prints, Some(at)) {
+            Some(other) => {
+                let (name, other) = (self.voice_profiles.profiles[at].name.clone(), self.voice_profiles.profiles[other].name.clone());
+                self.show_toast(format!("{words} {}", tf("voice.profile.alike", &[("name", &name), ("other", &other)])));
+            }
+            None => self.show_toast(words),
         }
     }
 
-    /// Whether the user's voice is learned, and from how many sentences,
-    /// as Settings opens.
-    pub(super) fn see_voiceprint(&mut self) {
-        self.voice_learned = listen::read_voiceprint(&listen::voiceprint_path()).map(|print| print.prints.len());
+    /// The voice profiles as they're kept, read afresh (the voice learned
+    /// before profiles taken in as the first, and kept so), for voice mode
+    /// and Settings. Snapshots read none.
+    pub(super) fn read_voice_profiles(&mut self) {
+        if self.snapshot.is_some() {
+            return;
+        }
+        let (read, taken_in) = profiles::read_profiles(&profiles::profiles_path(), &listen::voiceprint_path(), t("voice.profile.me"), &self.config.voice);
+        self.voice_profiles = read;
+        if taken_in {
+            log::info!("the voice learned before profiles is the first voice profile now");
+            self.keep_voice_profiles();
+        }
     }
 
-    /// Settings' Learn: Settings closes, voice mode comes on where it's
-    /// off, and Flow learns the user's voice afresh, the one kept staying
-    /// until the new one is.
-    pub(super) fn learn_voice(&mut self) {
+    /// The voice profiles kept, saying so where they can't be.
+    fn keep_voice_profiles(&mut self) {
+        if self.snapshot.is_some() {
+            return;
+        }
+        let path = profiles::profiles_path();
+        if let Err(why) = profiles::keep_profiles(&path, &self.voice_profiles) {
+            log::warn!("couldn't keep the voice profiles at {}: {why}", path.display());
+            self.show_toast(tf("voice.profile.not_kept", &[("error", &why)]));
+        }
+    }
+
+    /// The settings `[voice]` holds kept into the profile in use, as the
+    /// config is saved.
+    pub(super) fn keep_voice_profile(&mut self) {
+        if self.voice_profiles.keep(&self.user.voice) {
+            self.keep_voice_profiles();
+        }
+    }
+
+    /// The voice profiles as Settings shows them.
+    pub(super) fn voice_profile_rows(&self) -> Vec<settings::VoiceProfileRow> {
+        let in_use = self.voice_profiles.in_use();
+        self.voice_profiles
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| settings::VoiceProfileRow { name: p.name.clone(), also: p.also.clone(), sentences: p.prints.len(), later: p.later.len(), in_use: in_use == Some(i) })
+            .collect()
+    }
+
+    /// Profile `i` taken up: its settings on `[voice]`, saved, the
+    /// assistant told at the next tending.
+    fn wear_voice_profile(&mut self, i: usize) {
+        self.voice_profiles.wear(i, &mut self.config.voice);
+        self.keep_voice_profiles();
+        self.save_config();
+        log::info!("a voice profile taken up");
+    }
+
+    /// Settings' Add a voice…: its name asked for first.
+    pub(super) fn ask_voice_profile_name(&mut self) {
+        let taken = self.voice_profiles.profiles.iter().map(|p| p.name.clone()).collect();
+        if let Some(m) = self.menu.as_mut() {
+            m.naming = Some(settings::Naming::voice_profile(taken));
+        }
+    }
+
+    /// A new voice profile named: its voice learned next, where the name's
+    /// free.
+    pub(super) fn add_voice_profile(&mut self, typed: &str) {
+        let mut trial = self.voice_profiles.clone();
+        if let Err(why) = trial.add(typed, vec![vec![0.0]], &self.config.voice) {
+            self.show_toast(t(why.words()));
+            return;
+        }
+        self.learn_voice(Learn::New(typed.to_string()));
+    }
+
+    /// Voice profile `i` named afresh.
+    pub(super) fn rename_voice_profile(&mut self, i: usize, typed: &str) {
+        match self.voice_profiles.rename(i, typed) {
+            Ok(()) => {
+                self.keep_voice_profiles();
+                let name = self.voice_profiles.profiles[i].name.clone();
+                self.show_toast(tf("voice.profile.renamed", &[("name", &name)]));
+            }
+            Err(why) => self.show_toast(t(why.words())),
+        }
+    }
+
+    /// A voice profile's row's buttons: Use, Learn again, Rename…, Forget.
+    /// True where Settings closed or a box opened over it.
+    pub(super) fn voice_profile_setting(&mut self, i: usize, change: Change) -> bool {
+        let rows = self.voice_profile_rows();
+        let Some(row) = rows.get(i) else { return false };
+        let acts = settings::profile_acts(row);
+        let act = match change {
+            Change::Action(a) => acts.get(a).copied(),
+            Change::Toggle => acts.first().copied(),
+            _ => None,
+        };
+        match act {
+            Some(settings::ProfileAct::Use) => {
+                self.wear_voice_profile(i);
+                self.show_toast(tf("voice.profile.in_use", &[("name", &row.name)]));
+                false
+            }
+            Some(settings::ProfileAct::Again) => {
+                self.learn_voice(Learn::Again(i));
+                true
+            }
+            Some(settings::ProfileAct::Rename) => {
+                let now = std::iter::once(row.name.clone()).chain(row.also.iter().cloned()).collect::<Vec<_>>().join(", ");
+                let taken = rows.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, r)| r.name.clone()).collect();
+                if let Some(m) = self.menu.as_mut() {
+                    m.naming = Some(settings::Naming::voice_profile_rename(i, now, taken));
+                }
+                true
+            }
+            Some(settings::ProfileAct::Forget) => {
+                self.forget_voice_profile(i);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Settings' Learn again, or a new profile named: Settings closes,
+    /// voice mode comes on where it's off, and Flow learns the voice, a
+    /// profile's old one kept until the new one is.
+    fn learn_voice(&mut self, learn: Learn) {
         self.close_settings();
         if !self.voice_on() {
             self.toggle_voice();
         }
         if let Some(v) = self.voice.as_mut().filter(|v| v.mode) {
-            v.learning = Some(Learning::default());
+            (v.switching, v.who) = (None, None);
+            v.learning = Some(Learning::new(learn));
+        }
+        // Heard again with voiceprints.
+        self.voice_listen_changed();
+        self.request_redraw();
+    }
+
+    /// Forget, pressed twice: voice profile `i` deleted, and the voice
+    /// learned before profiles with it where it's that one.
+    fn forget_voice_profile(&mut self, i: usize) {
+        let Some(name) = self.voice_profiles.profiles.get(i).map(|p| p.name.clone()) else { return };
+        if !self.voice_forget_at.is_some_and(|(at, when)| at == i && when.elapsed() < CONFIRM_WINDOW) {
+            self.voice_forget_at = Some((i, Instant::now()));
+            self.show_toast(tf("voice.profile.forget_again", &[("name", &name)]));
+            return;
+        }
+        self.voice_forget_at = None;
+        let Some(gone) = self.voice_profiles.forget(i) else { return };
+        let old = listen::voiceprint_path();
+        if listen::read_voiceprint(&old).is_some_and(|print| print.prints == gone.prints) {
+            if let Err(why) = listen::forget_voiceprint(&old) {
+                log::warn!("couldn't delete {}: {why}", old.display());
+            }
+        }
+        if let Some(v) = self.voice.as_mut() {
+            (v.switching, v.who) = (None, None);
+            if matches!(v.learning.as_ref().map(|l| &l.learn), Some(Learn::Again(_))) {
+                v.learning = None;
+            }
+        }
+        self.keep_voice_profiles();
+        self.show_toast(tf("voice.profile.forgotten", &[("name", &name)]));
+    }
+
+    // ---- switching voice profile ----------------------------------------
+
+    /// Something for Flow to say, as a piece of its own.
+    fn voice_say(&mut self, words: String) {
+        if let Some(v) = self.voice.as_mut() {
+            v.to_say.push_back(Piece { text: words, question: false });
+        }
+    }
+
+    /// A switch's phrase asked for: heard only once it's been read in full,
+    /// as a high-risk card's second question is, since the phrase said back
+    /// over it would be taken for Flow's own voice.
+    fn voice_ask_phrase(&mut self, words: String) {
+        if let Some(v) = self.voice.as_mut() {
+            v.to_say.push_back(Piece { text: words, question: true });
+        }
+    }
+
+    /// Who spoke a message heard now, by the profile in use, for the
+    /// assistant.
+    fn voice_spoken_by(&self) -> Option<SpokenBy> {
+        let name = self.voice_profiles.in_use_name()?;
+        Some(SpokenBy { name: name.to_string(), matched: self.config.voice.listen == "mine" })
+    }
+
+    /// A turn that asks to switch voice profile ("this is Aki"), caught as
+    /// `ends_voice` is, whatever the voice: the switch begins, where a card
+    /// doesn't wait. True where it was one.
+    fn voice_switch_asked(&mut self, text: &str, purpose: Purpose) -> bool {
+        if self.voice_profiles.profiles.is_empty() {
+            return false;
+        }
+        let Some(v) = self.voice.as_ref().filter(|v| v.mode && v.learning.is_none()) else { return false };
+        // By name, after Flow's name, or within `CALLED_FOR` of it alone.
+        let said = match (self.config.voice.listen == "name", listen::called(text)) {
+            (false, _) => text,
+            (true, Some(rest)) if !rest.is_empty() => rest,
+            (true, None) if v.called_at.is_some_and(|at| at.elapsed() < CALLED_FOR) => text,
+            _ => return false,
+        };
+        // Flow's own voice back from the speakers taken off its start.
+        let said = match &v.cut {
+            Some(cut) => listen::without_echo(said, &cut.said),
+            None => said,
+        };
+        let Some(asked) = profiles::switch_asked(said, &self.voice_profiles) else { return false };
+        log::info!("asked by voice to switch voice profile");
+        if let Some(v) = self.voice.as_mut() {
+            // A reply being read, or spoken over for it, stays stopped.
+            (v.cut, v.called_at) = (None, None);
+            v.to_say.retain(|p| p.question);
+            if v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question) {
+                v.speaking = None;
+            }
+        }
+        if purpose == Purpose::Answer || self.ai.awaiting.is_some() {
+            self.voice_say(t("voice.switch.card_first").to_string());
+            return true;
+        }
+        let to = match asked {
+            SwitchAsk::To(i) => Some(i),
+            SwitchAsk::Anyone => None,
+        };
+        if let Some(i) = to.filter(|i| Some(*i) == self.voice_profiles.in_use()) {
+            let name = self.voice_profiles.profiles[i].name.clone();
+            self.voice_say(tf("voice.switch.already", &[("name", &name)]));
+            return true;
+        }
+        self.start_switch(to, false, None);
+        true
+    }
+
+    /// A switch begun: Flow asks for a phrase said back, picked at random,
+    /// and the next turn is weighed against every profile.
+    fn start_switch(&mut self, to: Option<usize>, reconfirm: bool, waiting: Option<Unclaimed>) {
+        let phrase = t(&format!("voice.switch.phrase.{}", profiles::pick_phrase())).to_string();
+        let words = match to.and_then(|i| self.voice_profiles.profiles.get(i)) {
+            Some(p) => tf("voice.switch.say", &[("name", &p.name), ("phrase", &phrase)]),
+            None => tf("voice.switch.say_anyone", &[("phrase", &phrase)]),
+        };
+        let Some(v) = self.voice.as_mut() else { return };
+        v.who = None;
+        v.switching = Some(Switching { to, reconfirm, phrase, tries: 0, since: Instant::now(), waiting });
+        self.voice_ask_phrase(words);
+        // Heard again with voiceprints.
+        self.voice_listen_changed();
+        self.request_redraw();
+    }
+
+    /// A turn heard while a switch or "who is speaking?" waits: for that
+    /// alone, whatever the voice, Flow's own voice taken off first.
+    fn voice_profile_turn(&mut self, text: &str, print: Option<Vec<f32>>) {
+        let Some((text, _)) = self.voice_unechoed(text) else { return };
+        if !text.chars().any(char::is_alphanumeric) {
+            return;
+        }
+        if listen::ends_voice(&text) {
+            if let Some(v) = self.voice.as_mut() {
+                (v.switching, v.who) = (None, None);
+            }
+            self.end_voice_by_voice();
+            return;
+        }
+        // The profile in use's own voice (any, outside Only my voice) saying
+        // something else is heard as any turn is, so nothing it says is lost.
+        let mine = self.voice_is_mine(print.as_deref());
+        let switching = self.voice.as_ref().and_then(|v| v.switching.as_ref()).map(|sw| profiles::said_phrase(&text, &sw.phrase));
+        match switching {
+            Some(true) => self.voice_switch_heard(print),
+            Some(false) if mine => self.voice_heard(&text),
+            Some(false) => log::debug!("heard something other than the phrase; passed over"),
+            None if mine && profiles::who_answer(&text, &self.voice_profiles, self.voice_profiles.in_use()) == Who::Unclear => {
+                if let Some(v) = self.voice.as_mut() {
+                    v.who = None;
+                }
+                self.voice_heard(&text);
+            }
+            None => self.voice_who_heard(&text, print),
+        }
+    }
+
+    /// The phrase said back: its voice weighed against every profile.
+    fn voice_switch_heard(&mut self, print: Option<Vec<f32>>) {
+        let Some(sw) = self.voice.as_ref().and_then(|v| v.switching.as_ref()) else { return };
+        // No voiceprint: the voice model's trouble, which the strip says.
+        let Some(print) = print else { return };
+        let bar = if sw.reconfirm { self.config.voice.match_at as f32 / 100.0 } else { profiles::SWITCH_AT };
+        let (named, reconfirm) = (sw.to, sw.reconfirm);
+        let result = profiles::switch_to(&self.voice_profiles.profiles, &print, named, bar);
+        log::debug!("the phrase's voice: {result:?}");
+        let names: Vec<String> = self.voice_profiles.profiles.iter().map(|p| p.name.clone()).collect();
+        let name = |i: Option<usize>| i.and_then(|i| names.get(i)).cloned().unwrap_or_default();
+        match result {
+            Ok(i) => self.voice_switched(i, print),
+            Err(profiles::NoMatch::CantTell { likest, next }) => {
+                let words = tf("voice.switch.cant_tell", &[("name", &name(Some(likest))), ("other", &name(Some(next)))]);
+                if let Some(v) = self.voice.as_mut() {
+                    v.switching = None;
+                }
+                self.voice_say(words);
+            }
+            Err(profiles::NoMatch::Unlike) => {
+                let Some(sw) = self.voice.as_mut().and_then(|v| v.switching.as_mut()) else { return };
+                sw.tries += 1;
+                if sw.tries < 2 {
+                    sw.since = Instant::now();
+                    let words = tf("voice.switch.again", &[("phrase", &sw.phrase)]);
+                    self.voice_ask_phrase(words);
+                    return;
+                }
+                let words = match (reconfirm, named) {
+                    (true, Some(_)) => tf("voice.who.still_unlike", &[("name", &name(named))]),
+                    (_, Some(_)) => tf("voice.switch.unlike", &[("name", &name(named))]),
+                    _ => t("voice.switch.no_one").to_string(),
+                };
+                if let Some(v) = self.voice.as_mut() {
+                    v.switching = None;
+                }
+                self.voice_say(words);
+            }
         }
         self.request_redraw();
     }
 
-    /// Settings' Forget, pressed twice: the voiceprint kept is deleted.
-    pub(super) fn forget_voice(&mut self) {
-        if self.voice_learned.is_none() {
-            return;
+    /// The phrase said in profile `i`'s voice: taken up, or the profile in
+    /// use reconfirmed and adjusted; the words that waited go in as theirs.
+    fn voice_switched(&mut self, i: usize, print: Vec<f32>) {
+        let Some(sw) = self.voice.as_mut().and_then(|v| v.switching.take()) else { return };
+        let name = self.voice_profiles.profiles[i].name.clone();
+        let words = if sw.reconfirm && self.voice_profiles.in_use() == Some(i) {
+            // Surely theirs: the turn that missed and the phrase adjust it.
+            let mut prints = sw.waiting.as_ref().map(|w| w.prints.clone()).unwrap_or_default();
+            prints.push(print);
+            self.voice_profiles.profiles[i].adjust(prints);
+            self.keep_voice_profiles();
+            log::info!("the voice profile in use reconfirmed and adjusted");
+            tf("voice.switch.reconfirmed", &[("name", &name)])
+        } else if self.voice_profiles.in_use() == Some(i) {
+            tf("voice.switch.already", &[("name", &name)])
+        } else {
+            // Taken up first, so it's said in their voice.
+            self.wear_voice_profile(i);
+            tf("voice.switch.hello", &[("name", &name)])
+        };
+        self.voice_say(words);
+        if let Some(waiting) = sw.waiting {
+            self.voice_put_heard(&waiting.text);
         }
-        if !self.voice_forget_at.is_some_and(|at| at.elapsed() < CONFIRM_WINDOW) {
-            self.voice_forget_at = Some(Instant::now());
-            self.show_toast(t("toast.voice_forget_again"));
-            return;
+    }
+
+    /// A turn in another voice than the profile in use's, in Only my
+    /// voice: Flow asks who's speaking, its words waiting for the answer.
+    /// False where it doesn't ask (Ask who's speaking off, no profiles, a
+    /// card waiting, asked too lately), and the turn's left as before.
+    fn voice_ask_who(&mut self, text: &str, print: Option<&[f32]>) -> bool {
+        if !self.config.voice.ask_who || self.voice_profiles.profiles.is_empty() || self.ai.awaiting.is_some() || !text.chars().any(char::is_alphanumeric) {
+            return false;
         }
-        self.voice_forget_at = None;
-        match listen::forget_voiceprint(&listen::voiceprint_path()) {
-            Ok(()) => {
-                self.voice_learned = None;
-                if let Some(v) = self.voice.as_mut() {
-                    v.print = None;
+        let Some(print) = print else { return false };
+        let in_use = self.voice_profiles.in_use();
+        let like = profiles::sounds_like(&self.voice_profiles.profiles, print, in_use);
+        let Some(v) = self.voice.as_ref().filter(|v| v.switching.is_none() && v.who.is_none() && v.learning.is_none()) else { return false };
+        if !v.who_asks.may_ask(like.is_some(), Instant::now()) {
+            return false;
+        }
+        let name = |i: usize| self.voice_profiles.profiles[i].name.clone();
+        let words = match (like, in_use) {
+            (Some(i), _) => tf("voice.who.like", &[("name", &name(i))]),
+            (None, Some(u)) => tf("voice.who.not", &[("name", &name(u))]),
+            (None, None) => t("voice.who.who").to_string(),
+        };
+        log::info!("asking who's speaking{}", if like.is_some() { ", a voice known" } else { "" });
+        let Some(v) = self.voice.as_mut() else { return false };
+        v.who = Some(WhoAsk { unclaimed: Unclaimed { text: text.to_string(), prints: vec![print.to_vec()] }, like, since: Instant::now(), again: false });
+        self.voice_say(words);
+        true
+    }
+
+    /// The answer to "who is speaking?".
+    fn voice_who_heard(&mut self, text: &str, print: Option<Vec<f32>>) {
+        let in_use = self.voice_profiles.in_use();
+        let answer = profiles::who_answer(text, &self.voice_profiles, in_use);
+        log::debug!("who's speaking answered: {answer:?}");
+        let Some(like) = self.voice.as_ref().and_then(|v| v.who.as_ref()).map(|w| w.like) else { return };
+        let names: Vec<String> = self.voice_profiles.profiles.iter().map(|p| p.name.clone()).collect();
+        let name = |i: usize| names.get(i).cloned().unwrap_or_default();
+        match answer {
+            // "Is this Aki speaking?" Yes, in Aki's voice: taken up at once;
+            // in another voice, the phrase.
+            Who::Yes if like.is_some() => {
+                let i = like.unwrap_or_default();
+                let theirs = print.as_deref().is_some_and(|p| self.voice_profiles.profiles[i].likeness(p) * 100.0 >= self.config.voice.match_at as f32);
+                let Some(who) = self.voice.as_mut().and_then(|v| v.who.take()) else { return };
+                if theirs {
+                    let words = tf("voice.switch.hello", &[("name", &name(i))]);
+                    self.wear_voice_profile(i);
+                    self.voice_say(words);
+                    self.voice_put_heard(&who.unclaimed.text);
+                } else {
+                    self.start_switch(Some(i), false, Some(who.unclaimed));
                 }
-                self.show_toast(t("toast.voice_forgotten"));
             }
-            Err(why) => self.show_toast(tf("toast.voice_not_forgotten", &[("error", &why)])),
+            Who::No if like.is_some() => {
+                if let Some(who) = self.voice.as_mut().and_then(|v| v.who.as_mut()) {
+                    (who.like, who.again, who.since) = (None, true, Instant::now());
+                }
+                self.voice_say(t("voice.who.who").to_string());
+            }
+            Who::Me | Who::Named(_) => {
+                let Some(who) = self.voice.as_mut().and_then(|v| v.who.take()) else { return };
+                match (answer, in_use) {
+                    (Who::Named(i), _) => self.start_switch(Some(i), false, Some(who.unclaimed)),
+                    (_, Some(u)) => self.start_switch(Some(u), true, Some(who.unclaimed)),
+                    _ => self.start_switch(None, false, Some(who.unclaimed)),
+                }
+            }
+            Who::Unknown(name) => {
+                if let Some(v) = self.voice.as_mut() {
+                    v.who = None;
+                }
+                self.voice_say(tf("voice.who.unknown", &[("name", &name)]));
+            }
+            Who::Nobody => {
+                log::info!("told it's nobody: other voices left unasked until voice mode next comes on");
+                if let Some(v) = self.voice.as_mut() {
+                    v.who = None;
+                    v.who_asks.nobody();
+                }
+            }
+            // Anything else: asked once more, then taken as no answer.
+            _ => {
+                let again = self.voice.as_ref().and_then(|v| v.who.as_ref()).is_some_and(|w| w.again);
+                if again {
+                    self.voice_who_unanswered();
+                } else {
+                    if let Some(who) = self.voice.as_mut().and_then(|v| v.who.as_mut()) {
+                        (who.again, who.since) = (true, Instant::now());
+                    }
+                    self.voice_say(t("voice.who.again").to_string());
+                }
+            }
         }
+        self.request_redraw();
+    }
+
+    /// Nobody answered who's speaking: the words dropped, and no voice
+    /// asked about for `ASK_AGAIN_AFTER`.
+    fn voice_who_unanswered(&mut self) {
+        if let Some(v) = self.voice.as_mut() {
+            v.who = None;
+            v.who_asks.unanswered(Instant::now());
+        }
+        log::debug!("nobody answered who's speaking");
     }
 
     /// `voice.listen` changed: the listen going on, if nobody's speaking,
@@ -821,11 +1339,25 @@ impl App {
                 if !text.is_empty() {
                     (v.sounded, v.silences) = (true, 0);
                 }
-                // Learning the user's voice: the sentence is for that alone.
+                // Learning a voice: the sentence is for that alone.
                 if v.learning.is_some() && v.asked == Some(Purpose::Turn) && !v.deaf {
                     (v.asked, v.hearing, v.over_pending, v.mine_pending) = (None, false, false, false);
                     v.quiet_since = Instant::now();
                     self.voice_learned(&text, seconds, voice);
+                    if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
+                        self.read_on(cut);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                // A phrase said back for a switch, or the answer to who's
+                // speaking: for that alone, whatever the voice.
+                let blocked = self.voice_now(false).is_some_and(|(_, blocked)| blocked);
+                let Some(v) = self.voice.as_mut() else { return };
+                if (v.switching.is_some() || v.who.is_some()) && v.asked == Some(Purpose::Turn) && !v.deaf && !blocked {
+                    (v.asked, v.hearing, v.over_pending, v.mine_pending) = (None, false, false, false);
+                    v.quiet_since = Instant::now();
+                    self.voice_profile_turn(&text, voice);
                     if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
                         self.read_on(cut);
                     }
@@ -856,8 +1388,12 @@ impl App {
                     // Held meanwhile: dropped.
                     None => {}
                     _ if text.is_empty() => {}
+                    // Asked to switch voice profile, whatever the voice.
+                    Some(p @ (Purpose::Turn | Purpose::Answer)) if !deaf && !blocked && self.voice_switch_asked(&text, p) => {}
+                    // Another voice than the profile in use's: who's speaking?
+                    Some(Purpose::Turn) if !mine && !deaf && !blocked && self.voice_ask_who(&text, voice.as_deref()) => {}
                     Some(_) if !mine => {
-                        log::debug!("heard a voice that isn't the user's; dropped");
+                        log::debug!("heard a voice that isn't the profile in use's; dropped");
                         if let Some(v) = self.voice.as_mut() {
                             v.not_mine_at = Some(Instant::now());
                         }
@@ -944,12 +1480,42 @@ impl App {
     /// A turn's words, heard: into the input, after what's there, sent
     /// once the user's paused `voice.send_after`.
     fn voice_heard(&mut self, text: &str) {
-        let Some(v) = self.voice.as_mut() else { return };
         // Nothing said in words (a cough Whisper wrote as dots): a reading
         // stopped for it reads on, as the caller sees to.
         if !text.chars().any(char::is_alphanumeric) {
             return;
         }
+        let Some((text, cut)) = self.voice_unechoed(text) else { return };
+        if cut && listen::only_stopping(&text) {
+            return;
+        }
+        if listen::ends_voice(&text) {
+            self.end_voice_by_voice();
+            return;
+        }
+        self.voice_put_heard(&text);
+    }
+
+    /// Words heard, into the input after what's there, marked as spoken
+    /// under the profile in use.
+    fn voice_put_heard(&mut self, text: &str) {
+        let by = self.voice_spoken_by();
+        let typed = self.ai.input.text();
+        let joined = if typed.trim().is_empty() { text.to_string() } else { format!("{} {text}", typed.trim_end()) };
+        self.ai.input.set(&joined);
+        self.ai.focus = true;
+        if let Some(v) = self.voice.as_mut() {
+            v.heard = Some(Instant::now());
+            v.spoken = Some(listen::Said::Heard);
+            v.spoken_by = by;
+        }
+    }
+
+    /// What's heard with Flow's own voice back from the speakers taken off
+    /// its start, and whether it spoke over a reading; none where it was
+    /// only that, the reading then read on and its output noted.
+    fn voice_unechoed(&mut self, text: &str) -> Option<(String, bool)> {
+        let v = self.voice.as_mut()?;
         let cut = v.cut.take();
         let text = match &cut {
             // Spoken over a reading: Flow's own voice back from the speakers
@@ -972,23 +1538,9 @@ impl App {
                 None => self.voice.as_mut().and_then(|v| v.last_read.take()).and_then(|(_, _, output)| output),
             };
             self.heard_itself(output, false);
-            return;
+            return None;
         }
-        if cut.is_some() && listen::only_stopping(text) {
-            return;
-        }
-        if listen::ends_voice(text) {
-            self.end_voice_by_voice();
-            return;
-        }
-        let typed = self.ai.input.text();
-        let joined = if typed.trim().is_empty() { text.to_string() } else { format!("{} {text}", typed.trim_end()) };
-        self.ai.input.set(&joined);
-        self.ai.focus = true;
-        if let Some(v) = self.voice.as_mut() {
-            v.heard = Some(Instant::now());
-            v.spoken = Some(listen::Said::Heard);
-        }
+        Some((text.to_string(), cut.is_some()))
     }
 
     /// Asked by voice to stop listening (`voice::ends_voice`): what's read
@@ -1020,10 +1572,12 @@ impl App {
         true
     }
 
-    /// How the words being sent came, taken as they go: the line the
-    /// assistant is told with them (`Spoken::told`).
-    pub(super) fn take_spoken(&mut self) -> Option<listen::Said> {
-        self.voice.as_mut().and_then(|v| v.spoken.take())
+    /// How the words being sent came, and under whose voice profile, taken
+    /// as they go: the line the assistant is told with them (`Said::told`).
+    pub(super) fn take_spoken(&mut self) -> Option<(listen::Said, Option<SpokenBy>)> {
+        let v = self.voice.as_mut()?;
+        let by = v.spoken_by.take();
+        v.spoken.take().map(|said| (said, by))
     }
 
     // ---- reading aloud ----------------------------------------------------
@@ -1441,7 +1995,7 @@ impl App {
         // The voice settings told the assistant, kept to what they are as
         // Settings, flow_settings or change_voice change them.
         if self.voice_on() {
-            let told = listen::settings_told(&self.config.voice);
+            let told = listen::settings_told(&self.config.voice, self.voice_profiles.in_use_name());
             if self.voice.as_ref().is_some_and(|v| v.told != told) {
                 if let Some(v) = self.voice.as_mut() {
                     v.told = told;
@@ -1454,15 +2008,45 @@ impl App {
             0 => listen::DICTATION_KEPT,
             idle => idle.max(30),
         });
+        let no_profiles = self.voice_profiles.profiles.is_empty();
         let v = self.voice.as_mut()?;
-        // Only the user's voice, with none learned: Flow learns it first.
-        // Learning is for "mine" alone.
+        // Only my voice, with no voice learned: Flow learns the first.
+        // That's for "mine" alone; a profile added in Settings is learned
+        // in any mode.
         let mine = self.config.voice.listen == "mine";
-        if v.mode && mine && v.print.is_none() && v.learning.is_none() {
-            v.learning = Some(Learning::default());
-        } else if !mine {
+        if v.mode && mine && no_profiles && v.learning.is_none() {
+            v.learning = Some(Learning::new(Learn::First));
+        } else if !mine && v.learning.as_ref().is_some_and(|l| l.learn == Learn::First) {
             v.learning = None;
         }
+        // A switch's phrase or who's speaking, unanswered: their wait counts
+        // from when nothing's read or heard.
+        let busy_voice = v.speaking.is_some() || !v.to_say.is_empty() || v.speech || v.hearing;
+        let mut switch_over = false;
+        if let Some(sw) = v.switching.as_mut() {
+            if busy_voice {
+                sw.since = now;
+            } else if now >= sw.since + listen::ANSWER_WAIT {
+                switch_over = true;
+            }
+        }
+        let mut who_over = false;
+        if let Some(who) = v.who.as_mut() {
+            if busy_voice {
+                who.since = now;
+            } else if now >= who.since + listen::ANSWER_WAIT {
+                who_over = true;
+            }
+        }
+        if switch_over {
+            v.switching = None;
+            log::debug!("a switch's phrase wasn't said");
+            self.voice_say(t("voice.switch.timeout").to_string());
+        }
+        if who_over {
+            self.voice_who_unanswered();
+        }
+        let v = self.voice.as_mut()?;
         if let Dictation::Ending(since) = v.dictate {
             if now >= since + DICTATION_ENDING {
                 v.dictate = Dictation::Off;
@@ -1483,6 +2067,7 @@ impl App {
             v.kept = false;
             v.heard = None;
             v.spoken = None;
+            v.spoken_by = None;
         }
         // Words heard go once the user's paused long enough, and the
         // assistant's done: what was still to be read of it goes unread.
@@ -1537,7 +2122,10 @@ impl App {
         let mic = v.mic_wait.map(|_| now + Duration::from_millis(50));
         // The strip's word on a voice left, until it goes.
         let not_mine = v.not_mine_at.map(|at| at + NOT_MINE_SHOWN).filter(|at| *at > now);
-        [due, quiet, answer, lock, ending, unused, mic, v.listen_after, not_mine].into_iter().flatten().min()
+        // A switch's phrase or who's speaking given up.
+        let switching = v.switching.as_ref().map(|sw| sw.since + listen::ANSWER_WAIT);
+        let who = v.who.as_ref().map(|w| w.since + listen::ANSWER_WAIT);
+        [due, quiet, answer, lock, ending, unused, mic, v.listen_after, not_mine, switching, who].into_iter().flatten().min()
     }
 
     /// Why voice stops on its own now, if it does: put away or minimized,
@@ -1573,7 +2161,7 @@ impl App {
         let Some((state, blocked)) = self.voice_now(false) else { return };
         let languages = listen::languages(&self.config.voice.languages, i18n::language(), &self.platform.languages());
         let device = self.config.voice.microphone.clone();
-        let voices = self.voice_weighs();
+        let voices = self.voice_asks_voices();
         let Some(v) = self.voice.as_mut() else { return };
         let mut want = listen::wants(state);
         // A turn being spoken, or one that stopped a reading, is heard to
@@ -1674,6 +2262,8 @@ impl App {
         let busy = (self.ai.busy || self.tools.is_some()) && self.ai.awaiting.is_none();
         let by_name = self.config.voice.listen == "name";
         let weighs = self.voice_weighs();
+        // The profile in use, named where there's a choice of them.
+        let named = self.voice_profiles.in_use_name().filter(|_| weighs || self.voice_profiles.profiles.len() > 1);
         let strip = if let (Some(bytes), None) = (v.missing, v.fetching) {
             tf("voice.strip.fetch", &[("size", &megabytes(bytes))])
         } else if self.voice_needs_voices() && v.fetching.is_none() {
@@ -1694,12 +2284,30 @@ impl App {
             }
         } else if v.asking.as_ref().is_some_and(|a| a.left) {
             t("voice.strip.left").to_string()
+        } else if let Some(sw) = v.switching.as_ref() {
+            tf("voice.strip.say", &[("phrase", &sw.phrase)])
+        } else if let Some(who) = v.who.as_ref() {
+            let question = match (who.like, self.voice_profiles.in_use()) {
+                (Some(i), _) if !who.again => tf("voice.who.like", &[("name", &self.voice_profiles.profiles[i].name)]),
+                (None, Some(u)) if !who.again => tf("voice.who.not", &[("name", &self.voice_profiles.profiles[u].name)]),
+                _ => t("voice.who.who").to_string(),
+            };
+            tf("voice.strip.who", &[("question", &question)])
         } else if v.speaking.is_some() {
             let over = v.asked == Some(Purpose::Turn) && self.spoken_over_may_stop();
             t(if over { "voice.strip.speaking_over" } else { "voice.strip.speaking" }).to_string()
         } else if let Some(learning) = v.learning.as_ref().filter(|_| v.mode) {
             let n = learning.prints.len() + 1;
-            let prompt = tf("voice.strip.learn", &[("n", &n), ("of", &listen::LEARN_SENTENCES), ("sentence", &t(&format!("voice.learn.{n}")))]);
+            let sentence = t(&format!("voice.learn.{n}"));
+            let name = match &learning.learn {
+                Learn::First => None,
+                Learn::New(name) => Some(name.clone()),
+                Learn::Again(i) => self.voice_profiles.profiles.get(*i).map(|p| p.name.clone()),
+            };
+            let prompt = match name {
+                Some(name) => tf("voice.strip.learn_named", &[("name", &name), ("n", &n), ("of", &listen::LEARN_SENTENCES), ("sentence", &sentence)]),
+                None => tf("voice.strip.learn", &[("n", &n), ("of", &listen::LEARN_SENTENCES), ("sentence", &sentence)]),
+            };
             match learning.note {
                 Some(note) => format!("{} {prompt}", t(note)),
                 None => prompt,
@@ -1729,9 +2337,15 @@ impl App {
         } else if listening && by_name {
             t("voice.strip.by_name").to_string()
         } else if listening && weighs {
-            t("voice.strip.mine").to_string()
+            match named {
+                Some(name) => tf("voice.strip.mine_named", &[("name", &name)]),
+                None => t("voice.strip.mine").to_string(),
+            }
         } else if listening {
-            t("voice.strip.listening").to_string()
+            match named {
+                Some(name) => tf("voice.strip.listening_named", &[("name", &name)]),
+                None => t("voice.strip.listening").to_string(),
+            }
         } else if v.mode && self.config.voice.listen == "key" {
             match crate::keys::bound().chords(Command::HoldToTalk).first() {
                 Some(_) => tf("voice.strip.hold_key", &[("key", &crate::keys::label(Command::HoldToTalk))]),
@@ -1815,6 +2429,33 @@ impl App {
             self.toggle_ai();
         }
         self.ai.focus = focus;
+    }
+
+    /// For snapshots: Settings' Voice with three made-up voice profiles,
+    /// one in use, Only my voice on (`settings-voice-profiles.png`), all
+    /// put back after.
+    pub(super) fn show_voice_profiles(&mut self, path: &std::path::Path) {
+        let was_open = settings::Section::Voice.open(&self.config);
+        settings::Section::Voice.set_open(&mut self.config, true);
+        let listen = std::mem::replace(&mut self.config.voice.listen, "mine".into());
+        let print = |x: f32| vec![vec![x, 1.0 - x]; listen::LEARN_SENTENCES];
+        let made_up = |name: &str, also: &[&str], x: f32, later: usize| profiles::Profile {
+            name: name.into(),
+            also: also.iter().map(|a| a.to_string()).collect(),
+            model: listen::VOICE_MODEL.into(),
+            prints: print(x),
+            later: vec![vec![x, 1.0 - x]; later],
+            keeps: profiles::ProfileVoice::default(),
+        };
+        let shown = Profiles { active: Some("Sam".into()), profiles: vec![made_up("Sam", &[], 0.9, 3), made_up("Aki", &["アキ"], 0.5, 0), made_up("Robin", &[], 0.1, 0)] };
+        let kept = std::mem::replace(&mut self.voice_profiles, shown);
+        let at = settings::rows(&self.settings_entries()).iter().position(|r| r.id == SettingId::VoiceProfile(1)).unwrap_or(0);
+        self.menu = Some(SettingsMenu { selected: at, ..SettingsMenu::default() });
+        self.capture(path, true);
+        self.menu = None;
+        self.voice_profiles = kept;
+        self.config.voice.listen = listen;
+        settings::Section::Voice.set_open(&mut self.config, was_open);
     }
 
     // ---- Settings' microphones ------------------------------------------

@@ -124,6 +124,10 @@ pub struct VoiceConfig {
     /// How alike a turn's voice must be to the user's, in percent, to be
     /// theirs in "mine" (`voice::MATCH_AT`).
     pub match_at: u32,
+    /// In "mine", a voice that isn't the profile in use's is asked about
+    /// ("who is speaking?", `docs/design/voice-profiles.md`); off, it's
+    /// left silently.
+    pub ask_who: bool,
     /// Speaking while a reply's read stops the reading, the microphone
     /// open meanwhile (an output Flow hears itself through left out).
     pub interrupt: bool,
@@ -156,6 +160,7 @@ impl Default for VoiceConfig {
             read_aloud: true,
             listen: "always".into(),
             match_at: 40,
+            ask_who: true,
             interrupt: true,
             japanese: "jf_alpha".into(),
             english: String::new(),
