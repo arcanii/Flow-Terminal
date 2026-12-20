@@ -1059,6 +1059,11 @@ impl App {
             return false;
         }
         let Some(print) = print else { return false };
+        // Flow's own voice back from the speakers isn't anyone to ask
+        // about: where no one cancels it (Windows, or the Mac with
+        // flow-listen not playing), a reading's last words come back as
+        // a voice that isn't the profile's.
+        let Some(text) = self.voice_past_echo(text) else { return false };
         let in_use = self.voice_profiles.in_use();
         let like = profiles::sounds_like(&self.voice_profiles.profiles, print, in_use);
         let Some(v) = self.voice.as_ref().filter(|v| v.switching.is_none() && v.who.is_none() && v.learning.is_none()) else { return false };
@@ -1073,7 +1078,7 @@ impl App {
         };
         log::info!("asking who's speaking{}", if like.is_some() { ", a voice known" } else { "" });
         let Some(v) = self.voice.as_mut() else { return false };
-        v.who = Some(WhoAsk { unclaimed: Unclaimed { text: text.to_string(), prints: vec![print.to_vec()] }, like, since: Instant::now(), again: false });
+        v.who = Some(WhoAsk { unclaimed: Unclaimed { text, prints: vec![print.to_vec()] }, like, since: Instant::now(), again: false });
         self.voice_say(words);
         true
     }
@@ -1509,6 +1514,21 @@ impl App {
             v.spoken = Some(listen::Said::Heard);
             v.spoken_by = by;
         }
+    }
+
+    /// What's heard past Flow's own voice back from the speakers, as
+    /// `voice_unechoed` reads it, but changing nothing: None where it was
+    /// all Flow's own, or nothing a word's made of is left.
+    fn voice_past_echo(&self, text: &str) -> Option<String> {
+        let v = self.voice.as_ref()?;
+        let left = match &v.cut {
+            Some(cut) => listen::without_echo(text, &cut.said),
+            None => match v.last_read.as_ref().filter(|(_, at, _)| at.elapsed() < ECHO_AFTER) {
+                Some((said, ..)) => listen::without_echo(text, &listen::just_read(Some(said), "", Duration::ZERO)),
+                None => text,
+            },
+        };
+        left.chars().any(char::is_alphanumeric).then(|| left.to_string())
     }
 
     /// What's heard with Flow's own voice back from the speakers taken off

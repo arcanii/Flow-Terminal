@@ -205,6 +205,12 @@ every mode.
   on at first, shown for Only my voice) turns the asking off, so other
   voices are left silently as today. It's the computer's, not a
   profile's.
+- **Flow's own voice isn't asked about.** Where nothing cancels it
+  (Windows; the Mac where flow-listen doesn't play), a reading's last
+  words come back from the speakers as a voice that isn't the profile's.
+  What's heard is taken past them first, as a turn is
+  (`voice_past_echo`, `without_echo`), and a turn that was only Flow's
+  own is dropped as before, unasked.
 - **Adjusted:** a voice reconfirmed with the phrase was surely the
   person's. The voiceprints of the turn that missed and of the phrase
   are added to the profile's (`Profile::later`, at most `LATER_KEPT`, 8,
