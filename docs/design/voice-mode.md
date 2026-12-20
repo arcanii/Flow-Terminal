@@ -321,6 +321,11 @@ the next turn.
     "wait", "OK", "thank you", "ストップ", "待って" and the like): the
     reading stays stopped, and nothing goes to the assistant.
   - **Nothing** (a cough, a door, Whisper's dots): the reading goes on.
+    flow-listen says nothing of a turn Whisper made nothing of and
+    listens on, so its `level`s coming again after `speech` false say
+    so (`voice::came_to_nothing`); until 0.1.52.1 for Windows Flow
+    waited for that turn's words until the next turn's came, and a
+    card's answer heard meanwhile went into the input as a turn.
   - **Anything else:** a turn, into the input and sent as any is.
 - **Just after a reading ends**, a turn heard within `ECHO_AFTER` has the
   last piece read's end (`Voice::last_read`) taken off its start the same
@@ -331,7 +336,11 @@ the next turn.
   with `ECHO_STRIKES`, a high-risk card's question), the microphone's
   still open, and a turn begun as Flow reads goes nowhere
   (`Voice::deaf`): it may be Flow's own voice, and the user wasn't
-  heard over it.
+  heard over it. flow-listen sends `closed` just before a turn's
+  `heard`, which keeps it (`voice::still_deaf`); until 0.1.52.1 for
+  Windows that `closed` cleared it, so nothing was ever dropped, and
+  a yes said over a high-risk card's question went into the input as
+  a turn (found on Windows, 2026-12-20).
 - **Esc** still stops it.
 - **Echo cancellation** (asked for by the user on 2026-12-19, as Flow
   heard itself on the speakers): flow-listen plays Flow's speech itself

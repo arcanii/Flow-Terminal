@@ -440,6 +440,31 @@ pub fn read(line: &str) -> Option<Told> {
     })
 }
 
+/// Whether a turn begun as Flow read where speaking can't stop it, and so
+/// to be dropped (`deaf`), still is after `told`, `hearing` being whether
+/// that turn has ended and is being turned into text. flow-listen sends
+/// `closed` just before a turn's `heard`, so a `closed` then keeps it for
+/// the words; a `closed` otherwise (a hold, the microphone stopped), or a
+/// `level` while the turn's heard ([`came_to_nothing`]), ends it with no
+/// words to come.
+pub fn still_deaf(deaf: bool, hearing: bool, told: &Told) -> bool {
+    match told {
+        Told::Closed => deaf && hearing,
+        _ if came_to_nothing(hearing, told) => false,
+        _ => deaf,
+    }
+}
+
+/// Whether `told`, coming while a turn that ended is being turned into
+/// text (`hearing`: after `speech` false, before `heard`), says it came to
+/// nothing. flow-listen says nothing of a turn Whisper made nothing of (a
+/// cough, a breath, a click): it listens on, and its `level`s come again,
+/// where a turn it made words of is `closed` and `heard` with no level
+/// between, since it turns a turn into text before it reads more sound.
+pub fn came_to_nothing(hearing: bool, told: &Told) -> bool {
+    hearing && matches!(told, Told::Level(_))
+}
+
 /// What a listen is for: a turn that becomes the user's message, a card's
 /// yes or no (short, and ended by a shorter pause), or words put at the
 /// input's caret.
@@ -1543,6 +1568,57 @@ mod tests {
         assert_eq!(read(r#"{"what": true}"#), None);
         assert_eq!(read(r#"{"missing": {}}"#), None);
         assert_eq!(read(&format!(r#"{{"heard": {{"text": "{}"}}}}"#, "a".repeat(LINE))), None);
+    }
+
+    /// Flow's flags for the turn being heard, followed through flow-listen's
+    /// `lines` as `serve.rs` sends them: whether it's ended and is being
+    /// turned into text, and whether it's to be dropped, which Flow sets as
+    /// a turn begins over a reading speaking can't stop (`over`). Gives
+    /// whether each `heard` was to be dropped, which lines said a turn came
+    /// to nothing, and whether one's still to be dropped at the end.
+    fn follow(lines: &[&str], over: bool) -> (Vec<bool>, Vec<usize>, bool) {
+        let (mut hearing, mut deaf) = (false, false);
+        let (mut heard, mut nothing) = (Vec::new(), Vec::new());
+        for (i, line) in lines.iter().enumerate() {
+            let told = read(line).unwrap();
+            let nothing_came = came_to_nothing(hearing, &told);
+            deaf = still_deaf(deaf, hearing, &told);
+            match told {
+                Told::Speech(on) => {
+                    hearing = !on;
+                    if on {
+                        deaf = over;
+                    }
+                }
+                Told::Heard { .. } => {
+                    hearing = false;
+                    heard.push(std::mem::take(&mut deaf));
+                }
+                _ if nothing_came => {
+                    hearing = false;
+                    nothing.push(i);
+                }
+                _ => {}
+            }
+        }
+        (heard, nothing, deaf)
+    }
+
+    #[test]
+    fn a_turn_begun_over_a_reading_is_dropped_through_its_closed_and_a_cough_leaves_nothing_waiting() {
+        // A yes said over a high-risk card's question: flow-listen's
+        // `closed` comes just before its `heard`, and it's still dropped.
+        let yes = [r#"{"speech": true}"#, r#"{"level": 0.5}"#, r#"{"speech": false}"#, r#"{"closed": true}"#, r#"{"heard": {"text": "Yes.", "language": "en", "seconds": 0.6}}"#];
+        assert_eq!(follow(&yes, true), (vec![true], vec![], false));
+        // Said once the question's been read: heard.
+        assert_eq!(follow(&yes, false), (vec![false], vec![], false));
+        // A cough Whisper made nothing of: flow-listen listens on, its
+        // levels come again, and nothing's left waiting for its words.
+        let cough = [r#"{"speech": true}"#, r#"{"level": 0.6}"#, r#"{"speech": false}"#, r#"{"level": 0.05}"#, r#"{"level": 0.04}"#];
+        assert_eq!(follow(&cough, true), (vec![], vec![3], false));
+        // Held as it was spoken: no words come for it.
+        let held = [r#"{"speech": true}"#, r#"{"level": 0.6}"#, r#"{"closed": true}"#];
+        assert_eq!(follow(&held, true), (vec![], vec![], false));
     }
 
     #[test]

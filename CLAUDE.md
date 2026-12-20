@@ -3690,7 +3690,10 @@ each language's voice, `SPOKEN`, a reply read in its language's,
 reads its own, `reads`, `row_voices`; mixes as flow-say writes them,
 `mix`, `voice::mixed`, `known_voice`, `mix_label`; Settings' `VoiceOf` rows), answers by
 phrase (`answer`, `YES_WORDS`), a card's question answered as it's read
-(not high risk; `Ask::spoken_over`), echoes told by a run of what was
+(not high risk; `Ask::spoken_over`), a turn spoken over a reading that
+can't stop kept dropped through flow-listen's `closed` (`still_deaf`) and
+one Whisper made nothing of told by its levels (`came_to_nothing`),
+echoes told by a run of what was
 just read (`just_read`, `without_echo`), two strikes an output
 (`ECHO_STRIKES`, cleared as voice mode comes on), a reading begun only
 once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'

@@ -710,6 +710,8 @@ impl App {
     /// A line flow-listen said.
     pub(super) fn on_voice(&mut self, from: u64, told: Told) {
         let Some(v) = self.voice.as_mut().filter(|v| v.number == from) else { return };
+        let nothing = listen::came_to_nothing(v.hearing, &told);
+        v.deaf = listen::still_deaf(v.deaf, v.hearing, &told);
         match told {
             Told::Ready { plays, voices } => {
                 v.ready = true;
@@ -743,13 +745,25 @@ impl App {
             }
             Told::Closed => {
                 v.open = false;
-                v.deaf = false;
                 v.mic_since = Instant::now();
                 v.speech = false;
                 v.level = 0.0;
                 v.holding = false;
             }
-            Told::Level(level) => v.level = level,
+            Told::Level(level) => {
+                v.level = level;
+                // The turn that ended came to nothing (a cough): what waited
+                // for its words goes on, and a reading it stopped reads on.
+                if nothing {
+                    log::debug!("a turn came to nothing");
+                    (v.hearing, v.over_pending, v.mine_pending) = (false, false, false);
+                    v.quiet_since = Instant::now();
+                    let cut = v.cut.take();
+                    if let Some(cut) = cut {
+                        self.read_on(cut);
+                    }
+                }
+            }
             Told::Speech(on) => {
                 v.speech = on;
                 v.hearing = !on;
@@ -854,7 +868,7 @@ impl App {
             Told::Error { kind, detail } => {
                 log::warn!("flow-listen: {kind}: {detail}");
                 v.asked = None;
-                v.hearing = false;
+                (v.hearing, v.deaf) = (false, false);
                 v.holding = false;
                 // A microphone that's worked going silent is a hiccup, not
                 // a refusal: listened through again shortly.
