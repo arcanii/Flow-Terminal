@@ -284,7 +284,8 @@ work and Flow isn't speaking.
 
 Voice mode stops, and a note says why, when:
 - Flow is put away (the hotkey, or **Hide**) or minimized;
-- the screen locks (on the Mac and Windows; Linux to come);
+- the screen locks (on Linux, where the desktop tells the system so, as
+  GNOME's and KDE's lock screens do);
 - nobody has spoken for as long as **Stop after** says, where you've set
   it (it's Off at first: voice mode listens until you turn Talk off);
 - the microphone fails, or flow-listen ends.

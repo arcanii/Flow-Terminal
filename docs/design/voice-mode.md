@@ -310,7 +310,10 @@ the next turn.
     so what the user went on to say is kept. Where nothing's left, the
     reading goes on from the piece it stopped in (`App::read_on`), and
     the output it was read on (`sound::output_name`, CoreAudio's and
-    WASAPI's default output's name; none on Linux) has a strike in
+    WASAPI's default output's name; none on Linux, where a name alone
+    wouldn't do: PipeWire's sink for an analog jack is one whether
+    headphones or the speakers are in, its port telling them apart) has a
+    strike in
     `App::voice_echoed`. At `ECHO_STRIKES`, two, nothing read there is
     listened over again until voice mode next comes on (which clears
     them), and a toast says so, naming it, that headphones let speaking
@@ -578,9 +581,18 @@ Each says so in a toast, and the pill goes.
   beside the power's), which Win+L, a screen saver that locks and another
   user switched to all set. A poll each second, as the Mac's is, rather
   than `WTSRegisterSessionNotification`'s messages, which would need a
-  window procedure of Flow's own beside winit's. Linux's (logind's
-  `LockedHint`) is written when Flow is next built there; until then the
-  default says it doesn't know, and the other stops still hold.
+  window procedure of Flow's own beside winit's. On Linux logind's word
+  on the session, its `LockedHint`, which GNOME's and KDE's lock screens
+  set as they lock (`linux/src/screen_lock.rs`, 2026-12-21), asked of the
+  session `auto` names (the caller's, else the user's display session,
+  since Flow started from GNOME's launcher runs in an app's scope outside
+  any session). Flow has no D-Bus library, so `busctl` asks (else
+  `gdbus`, then `dbus-send`, as `notify.rs` asks), 3 ms a time, on a
+  thread of its own (`flow-screen-lock`) once a second while it's being
+  read, the read giving what it last found, so the window never waits on
+  a process; with nothing reading it for 5 s the thread ends. A desktop
+  that never sets the hint leaves the lock unknown there, and the other
+  stops still hold.
 - **Nobody speaking for `voice.idle`**, where it's set (Off, never, at
   first).
 - **The microphone's errors:** `microphone-refused`, `microphone-silent`,
@@ -730,10 +742,27 @@ memory alone.
   `/dictate` and by a key held, each stop, a reply spoken over with
   headphones and on the speakers; Only my voice's model fetched, the
   user's voice learned, a TV left unheard.
+- By hand on Linux, 2026-12-21 (Ubuntu 26.04, GNOME 50 on Wayland,
+  PipeWire, a microphone on the analog jack, headphones; a test copy of
+  0.1.52.3 with a scratch HOME, flow-say 0.1.5.1 and flow-listen 0.1.1
+  built for Linux): voice mode on, and off by voice twice (the assistant's
+  `end_voice_mode` after "Can you turn off voice?", ended once its reply
+  was read); turns sent, two said one after another joined into one
+  message; readings spoken over; a card approved by a yes said over its
+  question; the reading voice changed to French by asking; a high-risk
+  card (`sudo -k`, heard as "pseudo minus k") run only after its second
+  yes, a yes said while Flow read dropped, the journal saying "Approved
+  by voice, twice". Asked to turn off talking, the assistant set
+  `voice.read_aloud` off through `flow_settings`, a card approved by
+  voice. Not tried there, the user stopping the tries: the speakers,
+  "stop" alone, a cough at a card, the Listen choices, dictation, voice
+  profiles, "stop listening" and the screen lock (logind's `LockedHint`
+  was read as false by `busctl`, from an app's scope, but never seen
+  locked; GNOME 50's shell calls logind's `SetLockedHint`, which its
+  library names, so it should be).
 
 ## Left for later
 
-- Linux's screen lock, as above.
 - Only my voice: several people's voices learned, and a voice brought up
   to date from turns that were surely theirs: built as voice profiles
   (`docs/design/voice-profiles.md`, 2026-12-20).

@@ -3,7 +3,8 @@
 //! window manager's menu, the primary selection, the distribution's logo,
 //! Flow's own updater, desktop notifications of long commands done, the
 //! drop-down hotkey, sending the window behind the others (the window
-//! frame's depth gadget) and whether Caps Lock is on, all on X11, and the Unix
+//! frame's depth gadget) and whether Caps Lock is on, all on X11, whether
+//! the screen is locked (logind's word, for voice mode), and the Unix
 //! shells (zsh, bash, sh). The .desktop file
 //! and the scripts that make, sign and install a release live next to this
 //! crate (`packaging/`, `scripts/`; see README.md and RELEASING.md).
@@ -12,6 +13,7 @@
 mod caps_lock;
 mod hotkey;
 mod notify;
+mod screen_lock;
 mod selection;
 mod system;
 mod updater;
@@ -237,6 +239,10 @@ impl Platform for Linux {
     fn elevated(&self) -> bool {
         // SAFETY: geteuid has no preconditions.
         unsafe { libc::geteuid() == 0 }
+    }
+
+    fn screen_locked(&self) -> Option<bool> {
+        screen_lock::screen_locked()
     }
 
     /// An XDG autostart entry starting Flow at the next login, which every
