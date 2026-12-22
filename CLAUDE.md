@@ -3677,13 +3677,17 @@ click keeps them (`voice_key_in_input`, `kept`), replies read as
 question in Flow's words (`card_question`, `voice.ask.*`, high risk's
 why from `own::decide` and `own_asks`) and its answer
 (`voice_answered`, `voice_next`, the card's detail and the journal
-noting it), a reply spoken over (`voice.interrupt`: the microphone open
-while a reply alone is read, `Now::over` from `spoken_over_may_stop`;
-`speech` stops flow-say, `voice_spoken_over` keeping a `Cut`, and what's
-heard is Flow's own voice back from the speakers, `voice::echo_of`, read
-on, `read_on`, and its output, `sound::output_name`, kept in
-`App::voice_echoed` for the run; a word that `voice::only_stopping`; or
-a turn), the voice changed when asked (`change_voice`, voice mode's
+noting it), a reply spoken over (`voice.interrupt`, `Now::over` from
+`spoken_over_may_stop`: `speech` stops nothing, `voice_began_over`
+keeping an `Over`, whose `ReadOver` is what Flow can have read meanwhile,
+and the reading goes on until the words heard are understood,
+`voice_understood` by `voice::meant`: a turn, or a word that's
+`only_stopping`, which stop it, `stop_reading`; or a noise, a murmur or
+Flow's own voice back from the speakers, `past_echo`, which don't, its
+output, `sound::output_name`, kept in `App::voice_echoed` until voice
+mode next comes on; only the user's own voice in "mine" stops it as it's
+known, `voice_spoken_over` keeping a `Cut`, `read_on` where it came to
+nothing), the voice changed when asked (`change_voice`, voice mode's
 alone, `Toolset::voice`, `voice::change_voice` into `voice.english` or
 each language's voice, `SPOKEN`, a reply read in its language's,
 `reply_language`, `reading_voice`, any voice for any language as it
@@ -3694,8 +3698,12 @@ phrase (`answer`, `YES_WORDS`), a card's question answered as it's read
 a turn spoken over a reading that can't stop kept dropped through
 flow-listen's `closed` (`still_deaf`) and one Whisper made nothing of told
 by its levels (`came_to_nothing`), echoes told by a run of what was
-just read (`just_read`, `without_echo`), two strikes an output
-(`ECHO_STRIKES`, cleared as voice mode comes on), a reading begun only
+just read (`echo_of`, `just_read`; misheard ones too on an output that's
+echoed, `echo_misheard`, where a card's question is answered only once
+it's read), at two (`ECHO_STRIKES`; a long one is both, `surely_echo`), or
+once speech has gone on 20 s over a reading (`FILLED`, `voice_filled`), the
+microphone closed there till the reading's done (`Now::echoes`), the voice
+programs a priority step up on Windows (`voice::command`), a reading begun only
 once the microphone's settled (`MIC_SETTLE`, for Bluetooth headphones'
 switch, `voice_now`), a working microphone's silence listened through
 (`SILENCES`), echo cancelled where flow-listen plays (`Told::Ready`'s

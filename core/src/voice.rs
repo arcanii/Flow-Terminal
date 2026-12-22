@@ -875,6 +875,53 @@ pub fn only_stopping(heard: &str) -> bool {
     whole_turn_is(heard, &STOPPING)
 }
 
+/// Sounds people make as they listen or think, which ask nothing of Flow:
+/// a reading they're heard over goes on.
+const MURMURS: [&str; 20] = [
+    "uh", "um", "er", "erm", "hm", "hmm", "hmmm", "mm", "mmm", "mhm", "mm hmm", "uh huh", "ah", "oh", "うーん", "えっと", "ええと", "へえ", "ふーん", "うん",
+];
+
+/// Whether a turn is murmurs and nothing else.
+fn only_murmured(heard: &str) -> bool {
+    let phrases = phrases(heard);
+    !phrases.is_empty() && phrases.iter().all(|(_, phrase)| whole_turn_is(phrase, &MURMURS))
+}
+
+/// What a turn heard comes to, once it's words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Meant {
+    /// Flow's own voice, back from the speakers.
+    Echo,
+    /// Nothing said to anyone: no words, or, over a reading, a murmur.
+    Nothing,
+    /// Said over a reading, only to stop it.
+    Stop,
+    /// Something said to Flow, its own voice taken off.
+    Turn(String),
+}
+
+/// What a turn heard comes to: `said` is what Flow can have read aloud as
+/// it was spoken ([`ReadOver::said`]), `over` whether it was spoken over a
+/// reading, and `echoing` whether Flow has heard itself through the output
+/// it reads on. Asked for by the user on 2026-12-22: a reading goes on
+/// until what's said over it is understood, so neither a cough, a noise nor
+/// Flow's own voice stops it.
+pub fn meant(heard: &str, said: Option<&str>, over: bool, echoing: bool) -> Meant {
+    if !heard.chars().any(char::is_alphanumeric) {
+        return Meant::Nothing;
+    }
+    let left = said.map_or(heard, |said| past_echo(heard, said, echoing));
+    if left.is_empty() {
+        Meant::Echo
+    } else if over && only_stopping(left) {
+        Meant::Stop
+    } else if over && only_murmured(left) {
+        Meant::Nothing
+    } else {
+        Meant::Turn(left.to_string())
+    }
+}
+
 /// What, said as a whole turn, ends voice mode (asked for by the user on
 /// 2026-12-20): Flow hears it itself, before the assistant, as it hears a
 /// stop. Other words for it are the assistant's `end_voice_mode`.
@@ -930,7 +977,7 @@ pub fn settings_told(c: &crate::config::VoiceConfig, speaker: Option<&str>) -> S
     format!(
         "\n\nVoice settings now (flow_settings reads voice.*; you may set only {}, and {} to {} but never back to always): \
 heard: {listen}; messages sent: {send}; \
-replies read aloud: {}; speaking over a reading stops it: {}; cards answered by a spoken yes or no: {}; \
+replies read aloud: {}; what the user says over a reading stops it, once Flow has made out the words: {}; cards answered by a spoken yes or no: {}; \
 English read in {english}, Japanese in {}; voice mode ends {idle}, or when the user turns it off.{}",
         TOLD_MAY_SET.join(", "),
         TOLD_MAY_NARROW.0,
@@ -993,17 +1040,89 @@ impl Said {
 /// being read (`now`) as it can have read in `read_for`, generously, since
 /// flow-say takes a moment to begin. Flow can't echo what it hasn't said.
 pub fn just_read(before: Option<&str>, now: &str, read_for: Duration) -> String {
-    let mut words: Vec<String> = before.map(echo_words).unwrap_or_default();
-    words.drain(..words.len().saturating_sub(BEFORE_WORDS));
-    // Words a second, or pairs of Chinese or Japanese characters.
-    let rate = if matches!(reply_language(now), "ja" | "zh") { 8.0 } else { 3.5 };
-    let reach = ((read_for.as_secs_f32() + 0.5) * rate).ceil() as usize + 2;
-    words.extend(echo_words(now).into_iter().take(reach));
+    let mut words = last_words(before);
+    words.extend(echo_words(now).into_iter().take(reach(now, read_for)));
     words.join(" ")
+}
+
+/// How long speech heard as Flow reads may go on before it's taken for the
+/// reading itself, back from the speakers (or a TV): longer than anyone
+/// talks over a reading, and short of flow-listen's 25 s, where it begins to
+/// write a long turn down and hears nothing else meanwhile.
+pub const FILLED: Duration = Duration::from_secs(20);
+
+/// Whether an echo is long enough to be sure of at once: nobody says this
+/// many of Flow's words back, one after another, by chance.
+pub fn surely_echo(heard: &str) -> bool {
+    echo_words(heard).len() >= 8
 }
 
 /// How many of the piece before's last words may still be heard back.
 const BEFORE_WORDS: usize = 10;
+
+fn last_words(before: Option<&str>) -> Vec<String> {
+    let mut words: Vec<String> = before.map(echo_words).unwrap_or_default();
+    words.drain(..words.len().saturating_sub(BEFORE_WORDS));
+    words
+}
+
+/// The most of a piece's words Flow can have read `read_for` after it
+/// began: words a second, or pairs of Chinese or Japanese characters.
+fn reach(piece: &str, read_for: Duration) -> usize {
+    let rate = if matches!(reply_language(piece), "ja" | "zh") { 8.0 } else { 3.5 };
+    (((read_for.as_secs_f32() + 0.5) * rate).ceil() as usize).saturating_add(2)
+}
+
+/// How many of a piece's first words Flow is long past `read_for` after it
+/// began, so they can't be heard back: as slowly as a voice reads, and
+/// after `SLOW_START`, since flow-say makes its sound before any of it's
+/// heard (on the Mac, the whole piece's).
+fn long_past(piece: &str, read_for: Duration) -> usize {
+    let rate = if matches!(reply_language(piece), "ja" | "zh") { 3.0 } else { 1.5 };
+    ((read_for.as_secs_f32() - SLOW_START).max(0.0) * rate) as usize
+}
+
+/// Seconds.
+const SLOW_START: f32 = 10.0;
+
+/// A reading that goes on while someone's heard over it: what Flow had read
+/// just before they began, the pieces that have ended since, and how far
+/// into the piece being read they began.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReadOver {
+    words: Vec<String>,
+    from: Duration,
+}
+
+impl ReadOver {
+    /// Begun `from` into the piece being read (none, zero), `before` read
+    /// just before it.
+    pub fn new(before: Option<&str>, from: Duration) -> Self {
+        Self { words: last_words(before), from }
+    }
+
+    /// The piece being read ended; what's read next is read from its start.
+    pub fn ended(&mut self, piece: &str) {
+        self.words = self.words_with(piece, Duration::MAX);
+        self.from = Duration::ZERO;
+    }
+
+    /// Everything Flow can have read aloud since just before they began:
+    /// `now` is the piece being read, and for how long it has been.
+    pub fn said(&self, now: Option<(&str, Duration)>) -> String {
+        match now {
+            Some((piece, read_for)) => self.words_with(piece, read_for).join(" "),
+            None => self.words.join(" "),
+        }
+    }
+
+    fn words_with(&self, piece: &str, read_for: Duration) -> Vec<String> {
+        let past = long_past(piece, self.from);
+        let mut words = self.words.clone();
+        words.extend(echo_words(piece).into_iter().take(reach(piece, read_for)).skip(past));
+        words
+    }
+}
 
 /// Whether what was heard as Flow read was Flow itself, through the
 /// speakers and back in at the microphone: three quarters of it, or
@@ -1011,23 +1130,70 @@ const BEFORE_WORDS: usize = 10;
 /// compared as they're written, a pair of Chinese or Japanese characters
 /// at a time, since Whisper writes them without spaces. What the user
 /// says back may share a word or two with what they heard, but seldom
-/// a run of what Flow had only just begun.
+/// a run of what Flow had only just begun; and a word that turns Flow's own
+/// words around ("don't delete the folder"), which Flow didn't say, is
+/// theirs.
 pub fn echo_of(heard: &str, said: &str) -> bool {
-    let heard = echo_words(heard);
-    if heard.is_empty() {
-        return false;
-    }
-    let said = echo_words(said);
-    // The longest run of words both have, in order (they're short).
+    let (heard, said) = (echo_words(heard), echo_words(said));
+    !heard.is_empty() && !turned_around(&heard, &said) && longest_run(&heard, &said) * 4 >= heard.len() * 3
+}
+
+/// Whether half of what was heard, or more, are words Flow had read, in any
+/// order: its own voice misheard, on an output it's known to hear itself
+/// through, where a run of it needn't have come back whole. A word or two
+/// alone is left to [`echo_of`].
+fn echo_misheard(heard: &str, said: &str) -> bool {
+    let (heard, said) = (echo_words(heard), echo_words(said));
+    heard.len() > 2 && !turned_around(&heard, &said) && heard.iter().filter(|h| said.contains(h)).count() * 2 >= heard.len()
+}
+
+/// Words that turn what they're said with around, or stop it.
+const AGAINST: [&str; 16] = [
+    "no", "not", "don't", "dont", "never", "stop", "wait", "cancel", "instead", "ない", "やめ", "止め", "待っ", "だめ", "違う", "違い",
+];
+
+/// Whether what was heard has a word of [`AGAINST`] that Flow didn't say.
+fn turned_around(heard: &[String], said: &[String]) -> bool {
+    heard.iter().any(|h| AGAINST.contains(&h.as_str()) && !said.contains(h))
+}
+
+/// The longest run of words both have, in order (they're short).
+fn longest_run(heard: &[String], said: &[String]) -> usize {
     let mut longest = 0;
     let mut run = vec![0usize; said.len() + 1];
-    for h in &heard {
+    for h in heard {
         for j in (0..said.len()).rev() {
             run[j + 1] = if *h == said[j] { run[j] + 1 } else { 0 };
             longest = longest.max(run[j + 1]);
         }
     }
-    longest * 4 >= heard.len() * 3
+    longest
+}
+
+/// A turn heard as Flow read on, with Flow's echo taken off both its ends:
+/// off its start as [`without_echo`] does, and, where the reading is known
+/// to come back (`echoing`, or a phrase of it at the start here), its own
+/// words misheard too, and off its end the phrases that are its words
+/// exactly, so nothing the user said is lost from the end of what they
+/// said. What's between is left as it was heard; empty where all of it is
+/// the echo.
+pub fn past_echo<'a>(heard: &'a str, said: &str, echoing: bool) -> &'a str {
+    let phrases = phrases(heard);
+    let echo = |phrase: &str| echo_of(phrase, said) || echoing && echo_misheard(phrase, said);
+    let Some(first) = phrases.iter().position(|(_, phrase)| !echo(phrase)) else { return "" };
+    let echoing = echoing || phrases[..first].iter().any(|(_, phrase)| echo_words(phrase).len() > 2);
+    let mut end = heard.len();
+    if echoing {
+        let said = echo_words(said);
+        for (start, phrase) in phrases[first + 1..].iter().rev() {
+            let phrase = echo_words(phrase);
+            if longest_run(&phrase, &said) < phrase.len() {
+                break;
+            }
+            end = *start;
+        }
+    }
+    heard[phrases[first].0..end].trim()
 }
 
 /// A turn heard with Flow's echo taken off its start: from its first
@@ -1162,6 +1328,9 @@ pub struct Now {
     /// yes, `Asking::answered_as_asked`), through an output it hasn't heard
     /// itself in. A card's question so is answered as it's read.
     pub over: bool,
+    /// Flow hears itself read through the output it reads on, so nobody
+    /// else can be made out until it's done.
+    pub echoes: bool,
     /// A card waits for the user.
     pub card: bool,
     /// The card waiting has had its question read in full, and is answered
@@ -1200,6 +1369,11 @@ pub fn wants(now: Now) -> Option<Purpose> {
         }
         // Hold to Talk: only while its key is held.
         if now.key_mode && !now.key_held {
+            return None;
+        }
+        // Flow's own voice alone would be heard, and what's said next would
+        // wait for it to be written down: opened again as the reading ends.
+        if now.speaking && now.echoes {
             return None;
         }
         if now.card && (now.card_asked || (now.speaking && now.over)) {
@@ -1376,7 +1550,11 @@ pub fn command(program: &Path) -> Command {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
+        // Someone's waiting on what they hear and say: with builds filling
+        // every core, Whisper took 37 to 66 s over a two-second command at
+        // the normal priority, and 5 to 7 s at this one (2026-12-22).
+        const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+        command.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
     }
     command
 }
@@ -1946,6 +2124,13 @@ mod tests {
         // it may be spoken over.
         assert_eq!(wants(Now { card: true, card_asked: true, ..on }), Some(Purpose::Answer));
         assert_eq!(wants(Now { card: true, speaking: true, over: true, ..on }), Some(Purpose::Answer));
+        // But where Flow hears itself read: closed until it's done, then open
+        // at once for what's said next, or for a card's answer.
+        let echoes = Now { echoes: true, over: true, ..on };
+        assert_eq!(wants(Now { speaking: true, ..echoes }), None);
+        assert_eq!(wants(Now { speaking: true, card: true, ..echoes }), None);
+        assert_eq!(wants(echoes), Some(Purpose::Turn));
+        assert_eq!(wants(Now { card: true, card_asked: true, ..echoes }), Some(Purpose::Answer));
         assert_eq!(wants(Now { dictating: true, ..on }), Some(Purpose::Dictate));
     }
 
@@ -2047,6 +2232,89 @@ mod tests {
         let question = just_read(None, "The assistant wants to list your files. May I run it?", Duration::from_secs(4));
         assert_eq!(answer(without_echo("May I run it? Yes.", &question)), Some(true));
         assert_eq!(without_echo("May I run it?", &question), "");
+    }
+
+    #[test]
+    fn a_reading_goes_on_until_whats_said_over_it_is_understood() {
+        let reply = "I looked through your home folder. It holds three projects, and the newest is Flow. I can delete the build folder if you like.";
+        let mut over = ReadOver::new(None, Duration::from_secs(2));
+        let said = over.said(Some((reply, Duration::from_secs(9))));
+        let over_it = |heard: &str| meant(heard, Some(&said), true, false);
+        // A cough, a noise written as dots, and what people murmur: nothing.
+        for nothing in ["", "...", "…", "Mm-hmm.", "Uh, um.", "うーん。"] {
+            assert_eq!(over_it(nothing), Meant::Nothing, "{nothing}");
+        }
+        // Flow's own voice, back from the speakers.
+        for echo in ["It holds three projects, and the newest is Flow.", "I looked through your home folder"] {
+            assert_eq!(over_it(echo), Meant::Echo, "{echo}");
+        }
+        // Only stopping it, and something to do.
+        for stop in ["Stop.", "Wait, wait.", "ストップ"] {
+            assert_eq!(over_it(stop), Meant::Stop, "{stop}");
+        }
+        assert_eq!(over_it("Open the newest one."), Meant::Turn("Open the newest one.".into()));
+        // Flow's own words turned around are the user's.
+        assert_eq!(over_it("Don't delete the build folder."), Meant::Turn("Don't delete the build folder.".into()));
+        assert_eq!(over_it("No, don't delete the build folder."), Meant::Turn("No, don't delete the build folder.".into()));
+        // Not over a reading, what's said is a turn, whatever it is.
+        assert_eq!(meant("OK.", None, false, false), Meant::Turn("OK.".into()));
+        assert_eq!(meant("Stop.", Some(&said), false, false), Meant::Turn("Stop.".into()));
+        assert_eq!(meant("...", None, false, false), Meant::Nothing);
+        // The piece ended and another began while it was spoken: both of
+        // them can be heard back.
+        over.ended(reply);
+        let said = over.said(Some(("Shall I run the tests?", Duration::from_secs(2))));
+        assert_eq!(meant("if you like. Shall I run the tests?", Some(&said), true, false), Meant::Echo);
+        assert!(echo_of("It holds three projects", &over.said(None)));
+    }
+
+    #[test]
+    fn on_speakers_flows_voice_is_taken_off_both_ends_of_whats_said() {
+        let reply = "The weather in Kyoto is sunny today. Tomorrow it will rain in the afternoon. Take an umbrella with you.";
+        let said = ReadOver::new(None, Duration::ZERO).said(Some((reply, Duration::from_secs(12))));
+        // The user's words among Flow's, which came back before and after.
+        for (heard, left) in [
+            ("The weather in Kyoto is sunny today. Stop. Tomorrow it will rain", "Stop."),
+            ("Tomorrow it will rain in the afternoon. What about Osaka? Take an umbrella with you.", "What about Osaka?"),
+        ] {
+            assert_eq!(past_echo(heard, &said, false), left);
+        }
+        assert_eq!(meant("The weather in Kyoto is sunny today. Stop. Tomorrow it will rain", Some(&said), true, false), Meant::Stop);
+        // Misheard, its own voice is known only where it's been heard before.
+        let misheard = "The weather and Kyoto's sunny today.";
+        assert_eq!(meant(misheard, Some(&said), true, true), Meant::Echo);
+        assert!(matches!(meant(misheard, Some(&said), true, false), Meant::Turn(_)));
+        // What the user ends with is kept unless it's Flow's words exactly.
+        assert_eq!(past_echo("Pack my bag, but don't take an umbrella with you.", &said, true), "Pack my bag, but don't take an umbrella with you.");
+        // With headphones nothing's taken from the end.
+        assert_eq!(past_echo("Tell me more. Tomorrow it will rain?", &said, false), "Tell me more. Tomorrow it will rain?");
+    }
+
+    #[test]
+    fn a_long_echo_is_sure_at_once_and_a_short_one_isnt() {
+        assert!(surely_echo("Four score and seven years ago our fathers brought forth"));
+        assert!(!surely_echo("run the tests again"));
+        assert!(!surely_echo(""));
+    }
+
+    /// The voice programs run a step above the normal priority, so a PC busy
+    /// with builds doesn't leave what's said waiting.
+    #[cfg(windows)]
+    #[test]
+    fn the_voice_programs_run_ahead_of_builds() {
+        let said = command(Path::new("powershell.exe")).args(["-NoProfile", "-Command", "(Get-Process -Id $PID).PriorityClass"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), "AboveNormal");
+    }
+
+    #[test]
+    fn what_flow_read_long_before_isnt_heard_back() {
+        let reply = format!("I can run the tests now. {}", "Here is more of what I found in the folder. ".repeat(40));
+        // Half a minute on, the user takes up what Flow said at first.
+        let early = ReadOver::new(None, Duration::from_secs(3)).said(Some((&reply, Duration::from_secs(5))));
+        assert!(echo_of("run the tests", &early));
+        let late = ReadOver::new(None, Duration::from_secs(30)).said(Some((&reply, Duration::from_secs(32))));
+        assert!(!echo_of("run the tests", &late));
+        assert!(echo_of("what I found in the folder", &late));
     }
 
     #[test]

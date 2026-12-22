@@ -90,12 +90,16 @@ alone; anything else in flow-say's own voice. **Esc** stops the reading.
 
 ### Speaking over a reply
 
-You don't have to wait for Flow to finish: start speaking while it reads
-a reply and the reading stops at once, even while the assistant is still
-at work. What you say then is your next message, sent as any is (once
-the assistant's done, if it's still working). A word that only stops it,
-"stop", "wait", "OK", "thank you", "ストップ", "待って", goes nowhere: the
-reading just stays stopped.
+You don't have to wait for Flow to finish: say what you want while it
+reads a reply, even while the assistant is still at work. Flow listens as
+it reads, and reads on until it has made out your words, a moment after
+you've said them; then the reading stops, and what you said is your next
+message, sent as any is (once the assistant's done, if it's still
+working). A word that only stops it, "stop", "wait", "OK", "thank you",
+"ストップ", "待って", goes nowhere: the reading just stops.
+
+A cough, a door, "mm-hmm" or Flow's own voice doesn't stop a reading.
+**Esc** stops it at once.
 
 On the Mac, with flow-listen 0.1.1 or later and the system's default
 microphone, this works on the speakers too: flow-listen plays Flow's
@@ -103,13 +107,11 @@ voice itself through the Mac's voice processing, as FaceTime does, which
 takes it out of what the microphone hears and turns steady background
 noise down.
 
-Elsewhere, it needs **headphones**. To hear you over its own voice, Flow keeps the
-microphone open while it reads, and through the speakers it hears itself.
-When that happens, Flow knows its own words, reads on from where it
-stopped, and after the second time stops listening while it reads on
-those speakers: a toast names them, and Esc still stops the reading
-there. Turning voice mode off and on tries again, and headphones plugged
-in later are listened over again. **Speak to interrupt** turns it off.
+Elsewhere, use **headphones**. Through the speakers Flow hears itself, and
+can't make you out under its own voice. Once it has noticed, a toast says
+so, naming the speakers, and until you next turn voice mode on it listens
+there once it's done reading: wait for the end, or press Esc to stop it at
+once, then speak. **Speak to interrupt** turns speaking over a reading off.
 
 ### A TV, or others talking
 
@@ -249,7 +251,9 @@ Your answer must be only that, in English or Japanese, whatever Flow's
 language: "yes, and then delete the rest" or "run it in the other
 folder" is no answer. A no skips the card, as Skip does. You needn't wait
 for the question to end: with **Speak to interrupt** on, say yes or no as
-soon as you know, and Flow stops asking. For a high-risk card that's its
+soon as you know, and Flow stops asking once it has heard you. On
+speakers where Flow hears itself, answer once the question's been read.
+For a high-risk card a yes said over the question is its
 first yes: Flow then asks "Are you really sure?", and the second yes counts
 only once that's been said in full.
 
@@ -318,7 +322,7 @@ Settings' **Voice** section, after the Assistant's (`[voice]` in
 | Voice profiles | (`voice-profiles.json`) | Each person's voice and the settings they keep: Add a voice…, and each profile's Use, Learn again, Rename… and Forget (pressed twice). |
 | Voice match | `voice.match_at` | Shown for Only my voice: how alike a turn must be to the voice in use, in percent, from 25 to 70; 40 at first. |
 | Ask who's speaking | `voice.ask_who` | Shown for Only my voice: a voice that isn't the profile in use's is asked about. On at first. |
-| Speak to interrupt | `voice.interrupt` | Speaking while a reply's read stops it, and a card's question can be answered as it's asked (needs headphones). On at first. |
+| Speak to interrupt | `voice.interrupt` | What you say while a reply's read stops it, once Flow has made out your words, and a card's question can be answered as it's asked (needs headphones). On at first. |
 | English voice | `voice.english` | The voice a reply in English is read in: empty (at first) for flow-say's own, else any of flow-say's voices (`af_heart`, `bm_george`, `ff_siwis`, …; `flow-say -v '?'` lists them), another language's reading English with its accent. The assistant changes it when you ask. |
 | Chinese, French, Spanish, Italian, Portuguese, Hindi voice | `voice.chinese`, `voice.french`, `voice.spanish`, `voice.italian`, `voice.portuguese`, `voice.hindi` | The voice a reply in that language is read in (`zf_xiaoxiao`, `ff_siwis`, `ef_dora`, `if_sara`, `pf_dora`, `hf_alpha` at first), any of flow-say's. |
 | Japanese voice | `voice.japanese` | `jf_alpha` (at first), `jf_gongitsune`, `jf_nezumi`, `jf_tebukuro` or `jm_kumo`. |

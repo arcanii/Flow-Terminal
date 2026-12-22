@@ -3,7 +3,7 @@
 //! it's on, the words it hears put in the panel's input and sent after a
 //! pause, the replies read aloud by flow-say, a card's question asked and
 //! its yes or no heard (high risk's twice), dictation at the input's caret,
-//! a reply's reading stopped by speaking over it, each person's voice
+//! a reply's reading stopped by what's said over it, each person's voice
 //! learned as a voice profile and the one in use listened for alone
 //! (`voice.listen` "mine"), switched by voice and another voice asked
 //! about (`docs/design/voice-profiles.md`), and the stops: put away, the
@@ -15,7 +15,7 @@ use winit::keyboard::PhysicalKey;
 
 use super::*;
 use crate::voice::profiles::{self, Profiles, SpokenBy, SwitchAsk, Who};
-use crate::voice::{self as listen, Asking, Next, Purpose, Told};
+use crate::voice::{self as listen, Asking, Meant, Next, Purpose, ReadOver, Told};
 
 /// How often the screen's lock is looked at while voice mode is on.
 const LOCK_EVERY: Duration = Duration::from_secs(1);
@@ -40,9 +40,14 @@ const SILENCE_PAUSE: Duration = Duration::from_secs(1);
 const SILENCES: u8 = 3;
 
 /// How often Flow hears itself through an output before it no longer
-/// listens while reading there: twice, so a word of the user's that's
-/// like Flow's once (on headphones, which can't echo) doesn't end it.
+/// listens while it reads there, which a toast says: twice, so a word of the
+/// user's that's like Flow's once (on headphones, which can't echo) doesn't
+/// end it; a long echo counts as both (`voice::surely_echo`).
 const ECHO_STRIKES: u8 = 2;
+
+/// How long a card's question waits, once the reply before it has been
+/// read, for a turn still being heard over that reply.
+const TURN_WAIT: Duration = Duration::from_secs(6);
 
 /// How long Hold to Talk's key, let go, keeps listening for speech that
 /// hasn't begun or ended yet; and how long a call of Flow's name alone
@@ -132,8 +137,16 @@ pub(super) struct Voice {
     /// The system's output the last piece began on (`sound::output_name`),
     /// which `App::voice_echoed` may name.
     output: Option<String>,
-    /// A reading stopped by someone speaking, until what they said is
-    /// heard: Flow's own voice back from the speakers reads on.
+    /// The turn being heard began as Flow read where it may be spoken over:
+    /// the reading goes on until its words are understood.
+    over: Option<Over>,
+    /// Since when speech has been heard over the reading going on, and
+    /// whether it went on so long that it's the reading itself
+    /// (`voice::FILLED`): the microphone's then closed until it's done.
+    over_since: Option<Instant>,
+    filled: bool,
+    /// A reading stopped by the user's voice, in "mine" mode, until what
+    /// they said is heard: where that's nothing, it's read on.
     cut: Option<Cut>,
     /// The reply's piece read last, and when it ended, on which output:
     /// its echo may still be heard as the next begins, or just after.
@@ -250,6 +263,14 @@ struct Piece {
     question: bool,
 }
 
+/// A reading that goes on while someone's heard over it: what Flow has
+/// read meanwhile, to be told from what's heard, and whether it's a card's
+/// question, what's heard being its answer.
+struct Over {
+    read: ReadOver,
+    question: bool,
+}
+
 /// A reply's reading that someone spoke over: what was being read, to be
 /// told from what's heard, the pieces to read again where it was Flow
 /// itself, and the output it was read on.
@@ -309,6 +330,17 @@ enum Ending {
 }
 
 impl Voice {
+    /// Whether a card's question, next to be read, waits: what was said over
+    /// the reply before it is still being heard, and a yes to the question
+    /// would be taken for more of that turn (on speakers, Flow's own voice
+    /// is one until it pauses).
+    fn waits_for_turn(&self) -> bool {
+        self.speaking.is_none()
+            && self.to_say.front().is_some_and(|p| p.question)
+            && self.over.as_ref().is_some_and(|over| !over.question)
+            && self.last_read.as_ref().is_some_and(|(_, at, _)| at.elapsed() < TURN_WAIT)
+    }
+
     fn dictating(&self) -> bool {
         self.dictate != Dictation::Off
     }
@@ -409,6 +441,9 @@ impl App {
             over_pending: false,
             deaf: false,
             output: None,
+            over: None,
+            over_since: None,
+            filled: false,
             cut: None,
             last_read: None,
             read_to: self.ai.entries.len(),
@@ -900,21 +935,15 @@ impl App {
             (true, None) if v.called_at.is_some_and(|at| at.elapsed() < CALLED_FOR) => text,
             _ => return false,
         };
-        // Flow's own voice back from the speakers taken off its start.
-        let said = match &v.cut {
-            Some(cut) => listen::without_echo(said, &cut.said),
-            None => said,
-        };
-        let Some(asked) = profiles::switch_asked(said, &self.voice_profiles) else { return false };
+        // Flow's own voice back from the speakers taken off it.
+        let Some(said) = self.voice_past_echo(said) else { return false };
+        let Some(asked) = profiles::switch_asked(&said, &self.voice_profiles) else { return false };
         log::info!("asked by voice to switch voice profile");
         if let Some(v) = self.voice.as_mut() {
-            // A reply being read, or spoken over for it, stays stopped.
-            (v.cut, v.called_at) = (None, None);
-            v.to_say.retain(|p| p.question);
-            if v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question) {
-                v.speaking = None;
-            }
+            // A reply spoken over for it stays stopped.
+            (v.over, v.cut, v.called_at) = (None, None, None);
         }
+        self.stop_reading();
         if purpose == Purpose::Answer || self.ai.awaiting.is_some() {
             self.voice_say(t("voice.switch.card_first").to_string());
             return true;
@@ -952,10 +981,7 @@ impl App {
     /// A turn heard while a switch or "who is speaking?" waits: for that
     /// alone, whatever the voice, Flow's own voice taken off first.
     fn voice_profile_turn(&mut self, text: &str, print: Option<Vec<f32>>) {
-        let Some((text, _)) = self.voice_unechoed(text) else { return };
-        if !text.chars().any(char::is_alphanumeric) {
-            return;
-        }
+        let Some(text) = self.voice_understood(text) else { return };
         if listen::ends_voice(&text) {
             if let Some(v) = self.voice.as_mut() {
                 (v.switching, v.who) = (None, None);
@@ -1297,6 +1323,10 @@ impl App {
                 v.speech = false;
                 v.level = 0.0;
                 v.holding = false;
+                // Held, not a turn's end: no words are to come.
+                if !v.hearing {
+                    v.over = None;
+                }
             }
             Told::Level(level) => {
                 v.level = level;
@@ -1304,7 +1334,7 @@ impl App {
                 // for its words goes on, and a reading it stopped reads on.
                 if nothing {
                     log::debug!("a turn came to nothing");
-                    (v.hearing, v.over_pending, v.mine_pending) = (false, false, false);
+                    (v.hearing, v.over_pending, v.mine_pending, v.over) = (false, false, false, None);
                     v.quiet_since = Instant::now();
                     let cut = v.cut.take();
                     if let Some(cut) = cut {
@@ -1319,6 +1349,8 @@ impl App {
                 if on {
                     (v.sounded, v.silences) = (true, 0);
                 }
+                v.over_since = None;
+                log::debug!("speech {}{}", if on { "began" } else { "ended" }, if v.speaking.is_some() { ", as Flow reads" } else { "" });
                 if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) && v.asked_voices && v.learning.is_none() {
                     // Only the user's voice: a reading stops once the voice
                     // is theirs, so a TV doesn't stop it.
@@ -1331,12 +1363,15 @@ impl App {
                     v.over_pending = reading && !question;
                     v.deaf = reading && question;
                 } else if on && matches!(v.asked, Some(Purpose::Turn | Purpose::Answer)) {
+                    // A sound isn't words yet: what's being read goes on,
+                    // and stops once what's said is understood
+                    // (`voice_understood`, `voice_answered`). Where it can't
+                    // be stopped so, what's said goes nowhere.
                     let reading = v.speaking.is_some() || !v.to_say.is_empty();
-                    self.voice_spoken_over();
-                    // Not stopped by it: what's said goes nowhere.
+                    let over = self.voice_began_over();
                     if let Some(v) = self.voice.as_mut() {
-                        let stopped = v.cut.is_some() || v.asking.as_ref().is_some_and(|a| a.spoken_over.is_some());
-                        v.deaf = reading && !stopped;
+                        v.deaf = reading && over.is_none();
+                        v.over = over;
                     }
                 }
             }
@@ -1346,7 +1381,7 @@ impl App {
                 }
                 // Learning a voice: the sentence is for that alone.
                 if v.learning.is_some() && v.asked == Some(Purpose::Turn) && !v.deaf {
-                    (v.asked, v.hearing, v.over_pending, v.mine_pending) = (None, false, false, false);
+                    (v.asked, v.hearing, v.over_pending, v.mine_pending, v.over) = (None, false, false, false, None);
                     v.quiet_since = Instant::now();
                     self.voice_learned(&text, seconds, voice);
                     if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
@@ -1363,6 +1398,9 @@ impl App {
                     (v.asked, v.hearing, v.over_pending, v.mine_pending) = (None, false, false, false);
                     v.quiet_since = Instant::now();
                     self.voice_profile_turn(&text, voice);
+                    if let Some(v) = self.voice.as_mut() {
+                        v.over = None;
+                    }
                     if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
                         self.read_on(cut);
                     }
@@ -1415,6 +1453,9 @@ impl App {
                     Some(Purpose::Answer) => self.voice_answered(&text),
                     Some(Purpose::Dictate) => self.dictated(&text),
                     Some(Purpose::Turn) => self.voice_heard(&text),
+                }
+                if let Some(v) = self.voice.as_mut() {
+                    v.over = None;
                 }
                 // A reading stopped for nothing heard reads on.
                 if let Some(cut) = self.voice.as_mut().and_then(|v| v.cut.take()) {
@@ -1485,15 +1526,7 @@ impl App {
     /// A turn's words, heard: into the input, after what's there, sent
     /// once the user's paused `voice.send_after`.
     fn voice_heard(&mut self, text: &str) {
-        // Nothing said in words (a cough Whisper wrote as dots): a reading
-        // stopped for it reads on, as the caller sees to.
-        if !text.chars().any(char::is_alphanumeric) {
-            return;
-        }
-        let Some((text, cut)) = self.voice_unechoed(text) else { return };
-        if cut && listen::only_stopping(&text) {
-            return;
-        }
+        let Some(text) = self.voice_understood(text) else { return };
         if listen::ends_voice(&text) {
             self.end_voice_by_voice();
             return;
@@ -1516,51 +1549,89 @@ impl App {
         }
     }
 
-    /// What's heard past Flow's own voice back from the speakers, as
-    /// `voice_unechoed` reads it, but changing nothing: None where it was
-    /// all Flow's own, or nothing a word's made of is left.
-    fn voice_past_echo(&self, text: &str) -> Option<String> {
+    /// What Flow can have read aloud as the turn just heard was spoken: over
+    /// a reading that went on, or stopped for it, or just after one ended,
+    /// whose last words may still have been coming back from the speakers.
+    fn own_words(&self) -> Option<String> {
         let v = self.voice.as_ref()?;
-        let left = match &v.cut {
-            Some(cut) => listen::without_echo(text, &cut.said),
-            None => match v.last_read.as_ref().filter(|(_, at, _)| at.elapsed() < ECHO_AFTER) {
-                Some((said, ..)) => listen::without_echo(text, &listen::just_read(Some(said), "", Duration::ZERO)),
-                None => text,
-            },
-        };
-        left.chars().any(char::is_alphanumeric).then(|| left.to_string())
+        if let Some(cut) = &v.cut {
+            return Some(cut.said.clone());
+        }
+        if let Some(over) = &v.over {
+            return Some(over.read.said(v.speaking.as_ref().map(|(_, piece, _)| (piece.text.as_str(), v.began.elapsed()))));
+        }
+        let (said, ..) = v.last_read.as_ref().filter(|(_, at, _)| at.elapsed() < ECHO_AFTER)?;
+        Some(listen::just_read(Some(said), "", Duration::ZERO))
     }
 
-    /// What's heard with Flow's own voice back from the speakers taken off
-    /// its start, and whether it spoke over a reading; none where it was
-    /// only that, the reading then read on and its output noted.
-    fn voice_unechoed(&mut self, text: &str) -> Option<(String, bool)> {
+    /// Whether Flow has heard itself through the output it reads on.
+    fn echoing(&self) -> bool {
+        self.voice.as_ref().is_some_and(|v| self.echoes_on(&v.output, 1))
+    }
+
+    /// What's heard past Flow's own voice back from the speakers, as
+    /// `voice_understood` reads it, but changing nothing: None where it was
+    /// all Flow's own, or nothing a word's made of is left.
+    fn voice_past_echo(&self, text: &str) -> Option<String> {
+        let left = match self.own_words() {
+            Some(said) => listen::past_echo(text, &said, self.echoing()).to_string(),
+            None => text.to_string(),
+        };
+        left.chars().any(char::is_alphanumeric).then_some(left)
+    }
+
+    /// A turn heard, understood (`voice::meant`): the words said to Flow,
+    /// its own voice taken off, a reading they were said over stopped for
+    /// them. None where there's nothing to do with it: only stopping the
+    /// reading, or a noise, a murmur or Flow's own voice, which leave it
+    /// going on.
+    fn voice_understood(&mut self, text: &str) -> Option<String> {
+        let (said, echoing) = (self.own_words(), self.echoing());
         let v = self.voice.as_mut()?;
         let cut = v.cut.take();
-        let text = match &cut {
-            // Spoken over a reading: Flow's own voice back from the speakers
-            // taken off its start.
-            Some(cut) => listen::without_echo(text, &cut.said),
-            // A turn begun as a reading ended may be its last words, still
-            // coming back from the speakers.
-            None => match v.last_read.as_ref().filter(|(_, at, _)| at.elapsed() < ECHO_AFTER) {
-                Some((said, ..)) => listen::without_echo(text, &listen::just_read(Some(said), "", Duration::ZERO)),
-                None => text,
-            },
-        };
-        if text.is_empty() {
-            let output = match cut {
-                Some(cut) => {
-                    let output = cut.output.clone();
-                    self.read_on(cut);
-                    output
+        let over = v.over.take().is_some() || cut.is_some();
+        match listen::meant(text, said.as_deref(), over, echoing) {
+            Meant::Turn(text) => {
+                if over {
+                    self.stop_reading();
                 }
-                None => self.voice.as_mut().and_then(|v| v.last_read.take()).and_then(|(_, _, output)| output),
-            };
-            self.heard_itself(output, false);
-            return None;
+                Some(text)
+            }
+            Meant::Stop => {
+                self.stop_reading();
+                None
+            }
+            Meant::Nothing => {
+                if let Some(cut) = cut {
+                    self.read_on(cut);
+                }
+                None
+            }
+            Meant::Echo => {
+                let output = match (cut, over) {
+                    (Some(cut), _) => {
+                        let output = cut.output.clone();
+                        self.read_on(cut);
+                        output
+                    }
+                    (None, true) => v.output.clone(),
+                    (None, false) => v.last_read.take().and_then(|(_, _, output)| output),
+                };
+                self.heard_itself(output, false, listen::surely_echo(text));
+                None
+            }
         }
-        Some((text.to_string(), cut.is_some()))
+    }
+
+    /// A reply's reading stopped, what's read and what waits; a card's
+    /// question is still asked.
+    fn stop_reading(&mut self) {
+        let Some(v) = self.voice.as_mut() else { return };
+        v.to_say.retain(|p| p.question);
+        if v.speaking.as_ref().is_some_and(|(_, p, _)| !p.question) {
+            log::debug!("a reply's reading stopped by what was said over it");
+            v.speaking = None;
+        }
     }
 
     /// Asked by voice to stop listening (`voice::ends_voice`): what's read
@@ -1571,7 +1642,7 @@ impl App {
         log::info!("voice mode ending, asked by voice");
         v.to_say.clear();
         v.speaking = None;
-        v.cut = None;
+        (v.over, v.cut) = (None, None);
         v.heard = None;
         if let Some(ask) = v.asking.as_mut() {
             ask.left = true;
@@ -1634,8 +1705,12 @@ impl App {
         }
         let Some((_, piece, speaker)) = v.speaking.take() else { return };
         speaker.ended();
+        log::debug!("done reading");
         // Nobody's quiet while Flow speaks: the idle stop counts from here.
         v.quiet_since = Instant::now();
+        if let Some(over) = v.over.as_mut() {
+            over.read.ended(&piece.text);
+        }
         if !piece.question {
             v.last_read = Some((piece.text.clone(), Instant::now(), v.output.clone()));
         }
@@ -1668,6 +1743,9 @@ impl App {
             v.mic_wait = None;
             return;
         }
+        if v.waits_for_turn() {
+            return;
+        }
         let settled = v.open == open_while && !v.holding && v.mic_since.elapsed() >= MIC_SETTLE;
         let since = *v.mic_wait.get_or_insert_with(Instant::now);
         if !settled && since.elapsed() < MIC_WAIT {
@@ -1698,6 +1776,7 @@ impl App {
         };
         match spoken {
             Ok(speaker) => {
+                log::debug!("reading {} characters", piece.text.chars().count());
                 v.speaking = Some((n, piece, speaker));
                 v.began = Instant::now();
             }
@@ -1717,10 +1796,11 @@ impl App {
 
     /// Whether what Flow is reading now may be spoken over
     /// (`voice.interrupt`): a reply, the assistant at work or not, stopped
-    /// for the turn heard; a card's question, answered as it's read, a
-    /// high-risk one's only before its first yes
-    /// (`Asking::answered_as_asked`); never on an output Flow has heard
-    /// itself through (`echoes_on`).
+    /// once the turn heard is understood; a card's question, answered as
+    /// it's read, a high-risk one's only before its first yes
+    /// (`Asking::answered_as_asked`), and never on an output Flow has heard
+    /// itself through (`echoes_on`), so nothing it says itself is taken for
+    /// a yes.
     fn spoken_over_may_stop(&self) -> bool {
         let Some(v) = self.voice.as_ref().filter(|v| v.mode) else { return false };
         if !self.config.voice.interrupt {
@@ -1738,7 +1818,7 @@ impl App {
             // microphone isn't closed in the middle of it.
             Some(_) => {
                 let reading = v.speaking.is_some();
-                (reading || (self.ai.awaiting.is_none() && !v.to_say.iter().any(|p| p.question))) && !self.echoes_on(&v.output, ECHO_STRIKES)
+                reading || (self.ai.awaiting.is_none() && !v.to_say.iter().any(|p| p.question))
             }
             None => false,
         }
@@ -1748,6 +1828,24 @@ impl App {
     /// since voice mode came on.
     fn echoes_on(&self, output: &Option<String>, strikes: u8) -> bool {
         self.voice_echoed.iter().any(|(o, n)| o == output && *n >= strikes)
+    }
+
+    /// Someone began speaking as Flow read where it may be spoken over: a
+    /// reply for a turn, a card's question for its answer.
+    fn voice_began_over(&self) -> Option<Over> {
+        if !self.spoken_over_may_stop() {
+            return None;
+        }
+        let v = self.voice.as_ref()?;
+        let question = v.speaking.as_ref().is_some_and(|(_, p, _)| p.question);
+        if v.asked != Some(if question { Purpose::Answer } else { Purpose::Turn }) {
+            return None;
+        }
+        let before = v.last_read.as_ref().filter(|(_, at, _)| at.elapsed() < ECHO_AFTER).map(|(said, ..)| said.as_str());
+        // A question is short, and a yes counts: all of it read so far may
+        // be heard back.
+        let from = if v.speaking.is_some() && !question { v.began.elapsed() } else { Duration::ZERO };
+        Some(Over { read: ReadOver::new(before, from), question })
     }
 
     /// What Flow had just read when someone began speaking over it.
@@ -1760,9 +1858,10 @@ impl App {
         }
     }
 
-    /// Someone began speaking while Flow read: a reply's reading stops at
-    /// once, kept until what they said is heard; a card's question stops
-    /// too, what's heard being its answer.
+    /// The user's own voice, known by its voiceprint ("mine" mode), over
+    /// what Flow reads: a reply's reading stops at once, kept until what
+    /// they said is heard; a card's question stops too, what's heard being
+    /// its answer.
     fn voice_spoken_over(&mut self) {
         if !self.spoken_over_may_stop() {
             return;
@@ -1797,23 +1896,26 @@ impl App {
         self.request_redraw();
     }
 
-    /// Flow heard itself through `output`: once more, and after
-    /// `ECHO_STRIKES` nothing read there is listened over until voice mode
-    /// comes on again, which a toast says, once. A card's question is
-    /// listened over no more after one (`question`).
-    fn heard_itself(&mut self, output: Option<String>, question: bool) {
-        log::info!("voice mode heard itself through {output:?}{}", if question { ", asking" } else { "" });
+    /// Flow heard itself through `output`, which leaves the reading going
+    /// on: after `ECHO_STRIKES` (at once where it's `sure`) it listens there
+    /// only once it's done reading, until voice mode comes on again, which a
+    /// toast says, once. After one, a card's question read there is answered
+    /// only once it's been read (`question`: it was one).
+    fn heard_itself(&mut self, output: Option<String>, question: bool, sure: bool) {
+        let known = self.echoes_on(&output, ECHO_STRIKES);
+        log::log!(if known { log::Level::Debug } else { log::Level::Info }, "voice mode heard itself through {output:?}{}", if question { ", asking" } else { "" });
         let strikes = match self.voice_echoed.iter_mut().find(|(o, _)| *o == output) {
             Some((_, n)) => {
-                *n = n.saturating_add(1);
+                *n = if sure { ECHO_STRIKES.max(n.saturating_add(1)) } else { n.saturating_add(1) };
                 *n
             }
             None => {
-                self.voice_echoed.push((output.clone(), 1));
-                1
+                let n = if sure { ECHO_STRIKES } else { 1 };
+                self.voice_echoed.push((output.clone(), n));
+                n
             }
         };
-        if strikes != ECHO_STRIKES {
+        if known || strikes < ECHO_STRIKES {
             return;
         }
         let words = match &output {
@@ -1909,10 +2011,41 @@ impl App {
             self.end_voice_by_voice();
             return;
         }
+        // A noise, not words: no answer, and no wrong one.
+        if !text.chars().any(char::is_alphanumeric) {
+            return;
+        }
+        let asked_over = self.voice.as_ref().and_then(|v| v.over.as_ref()).is_some_and(|over| over.question);
+        let said = self.own_words().filter(|_| asked_over);
         let Some(v) = self.voice.as_mut() else { return };
+        v.over = None;
         let output = v.output.clone();
+        let reading = v.speaking.as_ref().is_some_and(|(_, p, _)| p.question);
+        if let Some(said) = said {
+            // Said as the question was read, which goes on until it's
+            // answered: Flow's own voice, or anything but a yes or a no,
+            // leaves it to be read.
+            let rest = listen::past_echo(text, &said, false);
+            if rest.is_empty() {
+                self.heard_itself(output, true, false);
+                return;
+            }
+            let answer = listen::answer(rest);
+            if answer.is_none() && reading {
+                log::debug!("heard no answer as a card's question was read");
+                return;
+            }
+            if reading {
+                log::debug!("a card's question was answered as it was read");
+                v.speaking = None;
+            }
+            let Some(ask) = v.asking.as_mut() else { return };
+            let next = ask.asking.heard(answer);
+            self.voice_next(next);
+            return;
+        }
         let Some(ask) = v.asking.as_mut() else { return };
-        // Answered as the question was read: Flow's own voice taken off.
+        // The user's voice stopped the question: Flow's own voice taken off.
         let text = match ask.spoken_over.take() {
             Some(said) => {
                 let rest = listen::without_echo(text, &said);
@@ -1925,7 +2058,7 @@ impl App {
                     if let Some(v) = self.voice.as_mut().filter(|_| !words.is_empty()) {
                         v.to_say.push_front(Piece { text: words, question: true });
                     }
-                    self.heard_itself(output, true);
+                    self.heard_itself(output, true, false);
                     return;
                 }
                 rest
@@ -2126,6 +2259,7 @@ impl App {
                 }
             }
         }
+        self.voice_filled(now);
         self.speak_next();
         self.follow_wants(now);
         let v = self.voice.as_ref()?;
@@ -2139,7 +2273,7 @@ impl App {
         };
         let unused = (!v.mode).then_some(v.used + idle);
         // A piece waiting for the microphone to settle.
-        let mic = v.mic_wait.map(|_| now + Duration::from_millis(50));
+        let mic = (v.mic_wait.is_some() || v.waits_for_turn()).then(|| now + Duration::from_millis(50));
         // The strip's word on a voice left, until it goes.
         let not_mine = v.not_mine_at.map(|at| at + NOT_MINE_SHOWN).filter(|at| *at > now);
         // A switch's phrase or who's speaking given up.
@@ -2176,6 +2310,21 @@ impl App {
         None
     }
 
+    /// Speech that has gone on for `voice::FILLED` as Flow reads: the
+    /// reading itself, heard back. Left to go on, flow-listen would write
+    /// all of it down before it heard what the user says once Flow is done
+    /// (90 s for a minute's reading on a busy PC), so it's dropped, and the
+    /// microphone's closed until the reading ends.
+    fn voice_filled(&mut self, now: Instant) {
+        let Some(v) = self.voice.as_mut() else { return };
+        if v.speaking.is_none() && v.to_say.is_empty() {
+            (v.over_since, v.filled) = (None, false);
+        } else if v.speech && !v.filled && now >= *v.over_since.get_or_insert(now) + listen::FILLED {
+            v.filled = true;
+            log::info!("speech has gone on through {} s of a reading: not listening until it's done", listen::FILLED.as_secs());
+        }
+    }
+
     /// The microphone opened or closed as `voice::wants` says.
     fn follow_wants(&mut self, now: Instant) {
         let Some((state, blocked)) = self.voice_now(false) else { return };
@@ -2186,7 +2335,7 @@ impl App {
         let mut want = listen::wants(state);
         // A turn being spoken, or one that stopped a reading, is heard to
         // its end, unless something voice mustn't answer comes in front.
-        if want.is_none() && !blocked && v.asked == Some(Purpose::Turn) && (v.speech || v.hearing || v.cut.is_some()) {
+        if want.is_none() && !blocked && !v.filled && v.asked == Some(Purpose::Turn) && (v.speech || v.hearing || v.cut.is_some()) {
             want = Some(Purpose::Turn);
         }
         match (v.asked, want) {
@@ -2201,8 +2350,8 @@ impl App {
             (Some(_), None) => {
                 v.listener.say(listen::HOLD);
                 (v.asked, v.holding, v.speech, v.hearing) = (None, true, false, false);
-                // What spoke over a reading goes unheard: the reading's left stopped.
-                v.cut = None;
+                // What spoke over a reading goes unheard: one it stopped is left so.
+                (v.over, v.cut) = (None, None);
             }
             (None, Some(p)) if !v.holding && v.listen_after.is_none_or(|at| now >= at) && v.listener.say(&listen::listen(&languages, p, &device, voices)) => {
                 v.listen_after = None;
@@ -2234,6 +2383,7 @@ impl App {
         let over = self.spoken_over_may_stop();
         let needs_voices = self.voice_needs_voices();
         let v = self.voice.as_ref()?;
+        let echoes = v.filled || self.echoes_on(&v.output, ECHO_STRIKES);
         // While a reply's being read, a card that came meanwhile waits for
         // its question: the reply's listened over for a turn alone.
         let reply = match next {
@@ -2249,6 +2399,7 @@ impl App {
             busy,
             speaking: next || v.speaking.is_some() || !v.to_say.is_empty(),
             over,
+            echoes,
             card: self.ai.awaiting.is_some() && !reply,
             card_asked: v.asking.as_ref().is_some_and(|a| a.read.is_some() && !a.left),
             blocked,
@@ -2315,7 +2466,12 @@ impl App {
             tf("voice.strip.who", &[("question", &question)])
         } else if v.speaking.is_some() {
             let over = v.asked == Some(Purpose::Turn) && self.spoken_over_may_stop();
-            t(if over { "voice.strip.speaking_over" } else { "voice.strip.speaking" }).to_string()
+            t(match over {
+                true if v.over.is_some() && (v.speech || v.hearing) => "voice.strip.hearing_over",
+                true => "voice.strip.speaking_over",
+                false => "voice.strip.speaking",
+            })
+            .to_string()
         } else if let Some(learning) = v.learning.as_ref().filter(|_| v.mode) {
             let n = learning.prints.len() + 1;
             let sentence = t(&format!("voice.learn.{n}"));

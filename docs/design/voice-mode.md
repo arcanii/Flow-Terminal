@@ -273,7 +273,12 @@ and apart for another's; Flow compares them by their cosine.
 
 Asked for by the user on 2026-12-19, after trying voice mode: speaking
 while a reply's read stops the reading, as Esc does, and what's said is
-the next turn.
+the next turn. Until 0.1.52.3 it stopped as speech began, 250 ms into any
+sound that passed for it, before anyone knew what it was; where it came
+to nothing, the reply was read again from its start. The user found on
+2026-12-22 that Flow so stopped for its own voice and for other sounds,
+and asked that it listen meanwhile, and act only once it understands what
+was said, or leaves it as noise:
 
 - **The microphone stays open** while Flow reads a reply
   (`voice::Now::over`, from `App::spoken_over_may_stop`): with
@@ -283,61 +288,95 @@ the next turn.
   readings they couldn't speak over were those. A turn heard then waits
   in the input until the assistant's done (the strip says so,
   `voice.strip.after_work`), and as it's sent what was left to read
-  goes unread. Once Flow stops reading with the assistant at work, the
-  microphone closes, but never in the middle of a turn being spoken, or
-  one that stopped a reading (`follow_wants` keeps it to its end).
+  goes unread.
   A card's question is spoken over too: see Approving by voice.
-- **Speech beginning** (flow-listen's `speech: true`, 250 ms of it) stops
-  flow-say at once (`App::voice_spoken_over`, its `Speaker` dropped) and
-  keeps what was being read and what waited as a `Cut` until the turn's
-  words are heard.
-- **The words heard** then are one of:
-  - **Flow itself**, through the speakers and back in at the microphone:
-    `voice::echo_of` against `voice::just_read`, what Flow can have read
-    by then (the last `BEFORE_WORDS`, 10, of the piece before where it
-    ended under `ECHO_AFTER`, 3 s, since one piece's end can stop the
-    next; and the start of the piece being read, as many words as it can
-    have read since it began, `Voice::began`, generously, at 3.5 words a
-    second, or 8 Chinese or Japanese pairs, half a second more and two
-    words over): three quarters of what was heard, or more, is one run of
-    it word for word (Chinese and Japanese characters compared in pairs,
-    since Whisper writes them without spaces). The first version, three
-    in five of the words heard anywhere in the piece, took a user's
-    answer that shared words with the question Flow was asking for its
-    echo, on AirPods, and stopped listening there; Flow can't echo what
-    it hasn't read yet, nor what the user said in other words.
-    `voice::without_echo` takes the echo off the turn's start by phrase,
-    so what the user went on to say is kept. Where nothing's left, the
-    reading goes on from the piece it stopped in (`App::read_on`), and
-    the output it was read on (`sound::output_name`, CoreAudio's and
-    WASAPI's default output's name; none on Linux, where a name alone
-    wouldn't do: PipeWire's sink for an analog jack is one whether
-    headphones or the speakers are in, its port telling them apart) has a
-    strike in
-    `App::voice_echoed`. At `ECHO_STRIKES`, two, nothing read there is
-    listened over again until voice mode next comes on (which clears
-    them), and a toast says so, naming it, that headphones let speaking
-    stop it, and that turning voice mode off and on tries again.
-    Headphones plugged in are another output, listened over again. The
-    first two replies read on speakers so stop a second or two before
-    they read on.
+- **Speech beginning** (flow-listen's `speech: true`) stops nothing: the
+  turn's noted as begun over the reading (`App::voice_began_over`, an
+  `Over`), which goes on. Its `ReadOver` keeps what Flow can have read
+  aloud meanwhile: the last `BEFORE_WORDS`, 10, of the piece before where
+  it ended under `ECHO_AFTER`, 3 s; the pieces that end while it's
+  spoken; and of the piece being read, from what was long past as it
+  began (`long_past`, so what the user takes up from a minute before
+  isn't its echo) to as many words as can have been read since
+  (`reach`, generously, 3.5 words a second, or 8 Chinese or Japanese
+  pairs, half a second more and two words over). The strip says it's
+  working out what was said (`voice.strip.hearing_over`).
+- **The words heard** decide (`App::voice_understood`, by
+  `voice::meant`):
+  - **Something said to Flow:** the reading stops there (`stop_reading`),
+    and it's a turn, into the input and sent as any is.
   - **Only stopping it** (`voice::only_stopping`: the whole turn "stop",
     "wait", "OK", "thank you", "ストップ", "待って" and the like): the
-    reading stays stopped, and nothing goes to the assistant.
-  - **Nothing** (a cough, a door, Whisper's dots): the reading goes on.
-    flow-listen says nothing of a turn Whisper made nothing of and
-    listens on, so its `level`s coming again after `speech` false say
-    so (`voice::came_to_nothing`); until 0.1.52.1 for Windows Flow
-    waited for that turn's words until the next turn's came, and a
-    card's answer heard meanwhile went into the input as a turn.
-  - **Anything else:** a turn, into the input and sent as any is.
+    reading stops, and nothing goes to the assistant.
+  - **Nothing** (a cough, a door, Whisper's dots, or a murmur, "mm-hmm",
+    "uh", `voice::only_murmured`): the reading goes on. flow-listen says
+    nothing of a turn Whisper made nothing of and listens on, so its
+    `level`s coming again after `speech` false say so
+    (`voice::came_to_nothing`); until 0.1.52.1 for Windows Flow waited for
+    that turn's words until the next turn's came, and a card's answer
+    heard meanwhile went into the input as a turn.
+  - **Flow itself**, through the speakers and back in at the microphone:
+    the reading goes on. `voice::past_echo` takes it off the turn's start
+    phrase by phrase (`echo_of`: three quarters of a phrase, or more, is
+    one run of what was read, word for word, Chinese and Japanese
+    characters compared in pairs, since Whisper writes them without
+    spaces), so what the user went on to say is kept. The first version,
+    three in five of the words heard anywhere in the piece, took a user's
+    answer that shared words with the question Flow was asking for its
+    echo, on AirPods, and stopped listening there. A phrase with a word
+    that turns Flow's around, which Flow didn't say ("don't delete the
+    build folder" over "I can delete the build folder", `AGAINST`), is
+    always the user's.
+- **An output Flow hears itself through** (`sound::output_name`,
+  CoreAudio's and WASAPI's default output's name; none on Linux, where a
+  name alone wouldn't do: PipeWire's sink for an analog jack is one
+  whether headphones or the speakers are in, its port telling them apart)
+  has a strike in `App::voice_echoed` each time a whole turn was its echo
+  (`heard_itself`), until voice mode next comes on. From the first:
+  - its words misheard are taken off too (`echo_misheard`: half of a
+    phrase of three words or more, in any order), and so are the phrases
+    at the turn's end that are its words exactly, the reading having gone
+    on after the user spoke;
+  - a card's question is answered there only once it's been read, so
+    nothing Flow says is ever taken for a yes.
+
+  At `ECHO_STRIKES`, two, or at once for an echo of eight words or more
+  (`voice::surely_echo`), the microphone's closed there while Flow reads
+  and opened as it's done (`Now::echoes`), which a toast says.
+- **A reading that fills the microphone:** speech that goes on for
+  `voice::FILLED`, 20 s, as Flow reads is the reading itself
+  (`App::voice_filled`): the turn's dropped, and the microphone's closed
+  until the reading ends. The user found on 2026-12-22 that after a long
+  reading a new command wasn't heard. flow-listen cuts a turn from 25 s on
+  and writes each piece down before it hears anything else: with builds
+  filling the PC's 32 cores, a piece of 30 s took it 44 s, and a minute's
+  reading with a command after it 90 s.
+- **The voice programs' priority:** on Windows they run a step above the
+  normal one (`voice::command`). On that same busy PC a two-second command
+  took 37 and 66 s to be written down at the normal priority, and 5 and
+  7 s so.
+- **What it costs:** Flow talks on until the user has finished and
+  Whisper has written it down: flow-listen's 0.7 s pause, and on a PC's
+  CPU some 1.5 s for a short turn (Flow-Listen's DESIGN.md). Esc stops it
+  at once. On speakers with no echo cancelling (Windows and Linux) Flow's
+  own voice covers the user's, so there it's Esc, or headphones.
+  And flow-listen closes the microphone after each turn and opens it for
+  the next, so a word said in that second is lost, and Bluetooth
+  headphones cut the sound for a moment after a noise. All three are
+  flow-listen's to better: see Left for later.
+- **Only my voice stops sooner:** there the voice is known a second or so
+  in (`voice_early`), so nothing but the user's own voice stops a
+  reading, and it stops at once for it (`voice_spoken_over`), kept as a
+  `Cut` until the words are heard: where they're nothing, it's read
+  again from the piece it stopped in (`read_on`).
 - **Just after a reading ends**, a turn heard within `ECHO_AFTER` has the
   last piece read's end (`Voice::last_read`) taken off its start the same
   way; where nothing's left, it's dropped and its output has a strike,
   so the end of a reply on the speakers is never sent as the user's
   message.
-- **Where speaking can't stop it** (Speak to interrupt off, an output
-  with `ECHO_STRIKES`, a high-risk card's "Are you really sure?"), the
+- **Where speaking can't stop it** (Speak to interrupt off, a card's
+  question on an output Flow hears itself through, a high-risk card's
+  "Are you really sure?"), the
   microphone's still open, and a turn begun as Flow reads goes nowhere
   (`Voice::deaf`): it may be Flow's own voice, and the user wasn't
   heard over it. flow-listen sends `closed` just before a turn's
@@ -529,12 +568,15 @@ for the answer (`listen` `for: answer`, which ends after 0.5 s of quiet).
   microphone is open for the answer while the question's read (`wants`
   with `over` and a card), so a yes said as soon
   as the user knows isn't cut off by the microphone opening after
-  flow-say ends, which the user found slow. Speech stops the question
-  (`voice_spoken_over`), the answer counting from then (`Ask::read`), and
-  the question's echo is taken off what's heard (`Ask::spoken_over`,
-  `without_echo`): where nothing's left, the question's read again and,
-  on that output, heard only once it's read from then on (one strike
-  ends it for questions). No question's own words are an answer
+  flow-say ends, which the user found slow. The question's read on until
+  a yes or a no is heard over it, which stops it and counts
+  (`voice_answered`), its echo taken off first; a noise, or anything
+  else said meanwhile, leaves it to be read, and isn't its one wrong
+  answer. It waits up to `TURN_WAIT`, 6 s, for a turn still being heard
+  over the reply before it, so a yes to it isn't more of that turn. Where all that was heard was Flow itself, a question on that
+  output is heard only once it's read from then on (one strike ends it
+  for questions). In Only my voice the user's voice stops the question as
+  it's known (`Ask::spoken_over`). No question's own words are an answer
   (`voice::tests`). A high-risk card's first question is answered so
   too, a yes said over it its first yes (asked for on 2026-12-20, after
   a yes said over it on Windows wasn't heard; until then its yes counted
@@ -658,8 +700,9 @@ A line above the input while voice mode is on (`ui::draw_voice`), what
 it's doing in words and a meter: "Listening…" with the level as a bar;
 "Hearing…" while the turn is turned into text; "Sending in 1.5 s, a key
 keeps it"; "Kept: Enter sends it"; "Speaking… Esc stops it." (or
-"Speaking… Speak, or press Esc, to stop it." while speaking over it
-stops it); Flow's question while it
+"Speaking… Say “stop”, or what you want next. Esc stops it at once." while
+speaking over it stops it, and "Working out what was said" while a turn's
+heard over it); Flow's question while it
 asks one ("Are you really sure? Say yes or no."), so it's seen as well as
 heard; the model's question and its progress. Readers get it as a polite
 live region.
@@ -768,4 +811,7 @@ memory alone.
   (`docs/design/voice-profiles.md`, 2026-12-20).
 - From flow-listen's backlog: echo cancellation on Windows and Linux
   (speexdsp's or WebRTC's), and with a microphone chosen other than the
-  default; words shown while speaking; replies read as they come.
+  default, so a reading on the speakers can be spoken over; words told
+  while the user's still speaking, so a reading stops sooner than the end
+  of what they say; the microphone kept open from one turn to the next;
+  replies read as they come.
