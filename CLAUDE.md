@@ -4039,7 +4039,10 @@ each of Flow's sounds to a WAV file, to listen to them away from Flow; `make_ico
 - A patch release adds a fourth number to what people see: `patch` under
   `[workspace.metadata.flow]` (`build_number::shown_version`: 0.1.25 with
   `patch = 1` was `version::VERSION` `0.1.25.1`), back to 0 when `version`
-  goes up. It's 3 for 0.1.52.3, the Mac's (out 2026-12-20) and Windows' (out the
+  goes up. It's 4 for 0.1.52.4, Windows' (the Mac's to follow), which
+  brought a reading gone on with until what's said over it is understood
+  (`voice::meant`) and About's "Ai built in" (decided 2026-12-25), after
+  3 for 0.1.52.3, the Mac's (out 2026-12-20) and Windows' (out the
   same day, with voice mode stopping at Windows' screen lock and Flow's
   own voice heard back not asked about, `voice_past_echo`), which brought voice
   profiles (`docs/design/voice-profiles.md`: several people's voices,
