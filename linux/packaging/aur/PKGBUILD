@@ -2,7 +2,7 @@
 pkgname=flow-terminal-bin
 pkgver=@PKGVER@
 pkgrel=@PKGREL@
-pkgdesc='A liquid-glass terminal with Claude built in'
+pkgdesc='A liquid-glass terminal with Ai built in'
 arch=('x86_64')
 url='https://github.com/arcanii/Flow-Terminal'
 license=('MIT')

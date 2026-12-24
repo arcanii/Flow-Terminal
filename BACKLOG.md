@@ -1937,18 +1937,11 @@ formula `flow` takes. What follows is the entry as it was backlogged.
 
 Asked for on 2026-12-04, while Windows' 0.1.51 was being made: About's
 line under the version, "A liquid-glass terminal with Claude built in.",
-names Claude whichever provider the assistant uses, though it speaks to
-OpenAI's and Gemini's models too. It's to say "A liquid-glass terminal
-with Ai built in.", as the README's first line writes it, and in Japanese
-「AIを内蔵した、液体ガラスのターミナル。」. Left for 0.1.52, every system at
-once, since the Mac's and Linux's 0.1.51 say Claude (the change was made
-on the PC as `4377db7` and taken back before it was pushed).
-
-- About's `about.tagline` in `core/locales/en.json` and `ja.json`, and
-  `docs/screenshots/about.png` (the manual's updates page) taken again.
-- Linux's packaging, which says the same: the .desktop file's `Comment`,
-  the AUR's `pkgdesc` (`PKGBUILD`, `SRCINFO`, `docs/design/aur.md`), and
-  `package.sh`'s .deb description and its notices' first line.
-- CLAUDE.md's first lines.
-- To settle: "Ai", as written when asked and in the README's first line,
-  or "AI", as the README's Why Flow writes it.
+named Claude whichever provider the assistant uses, though it speaks to
+OpenAI's and Gemini's models too. **Done** for 0.1.52.4 (2026-12-25): it
+says "A liquid-glass terminal with Ai built in.", as it was written when
+asked, and in Japanese 「AIを内蔵した、液体ガラスのターミナル。」, with
+`docs/screenshots/about.png` taken again. Linux's packaging says the same:
+the .desktop file's `Comment`, the AUR's `pkgdesc`, and `package.sh`'s
+.deb description and its notices' first line. The Mac and Linux say it
+from their next release.

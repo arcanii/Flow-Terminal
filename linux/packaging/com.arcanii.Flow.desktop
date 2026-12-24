@@ -2,7 +2,7 @@
 Type=Application
 Name=Flow
 GenericName=Terminal
-Comment=A liquid-glass terminal with Claude built in
+Comment=A liquid-glass terminal with Ai built in
 Exec=flow
 Icon=com.arcanii.Flow
 Terminal=false

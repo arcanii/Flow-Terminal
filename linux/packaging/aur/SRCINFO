@@ -1,5 +1,5 @@
 pkgbase = flow-terminal-bin
-	pkgdesc = A liquid-glass terminal with Claude built in
+	pkgdesc = A liquid-glass terminal with Ai built in
 	pkgver = @PKGVER@
 	pkgrel = @PKGREL@
 	url = https://github.com/arcanii/Flow-Terminal

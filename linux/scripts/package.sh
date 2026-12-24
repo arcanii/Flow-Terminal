@@ -217,7 +217,7 @@ mkdir -p "$deb/DEBIAN" "$deb/usr/share/doc/flow-terminal"
 cp -R "$dir/bin" "$dir/lib" "$dir/share" "$deb/usr/"
 install -m 644 "$dir/THIRD-PARTY-NOTICES.txt" "$deb/usr/share/doc/flow-terminal/THIRD-PARTY-NOTICES.txt"
 cat > "$deb/usr/share/doc/flow-terminal/copyright" <<COPYRIGHT
-Flow, a liquid-glass terminal with Claude built in, by arcanii:
+Flow, a liquid-glass terminal with Ai built in, by arcanii:
 https://github.com/arcanii/Flow-releases
 
 The Rust crates built into flow, flow-help, flow-settings and flowapp,
@@ -240,7 +240,7 @@ Suggests: zenity
 Section: x11
 Priority: optional
 Homepage: https://github.com/arcanii/Flow-releases
-Description: liquid-glass terminal with Claude built in
+Description: liquid-glass terminal with Ai built in
  Flow is a terminal emulator drawn on the GPU, with a liquid behind its glass
  that moves as you work, and an assistant (Claude, GPT or Gemini) that
  suggests or runs commands in your shell. It shows images and 3D models that

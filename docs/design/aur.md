@@ -28,7 +28,7 @@ It installs what the .deb does, in the same places: `bin` to `/usr/bin`,
 pkgname=flow-terminal-bin
 pkgver=0.1.46
 pkgrel=1
-pkgdesc='A liquid-glass terminal with Claude built in'
+pkgdesc='A liquid-glass terminal with Ai built in'
 arch=('x86_64')
 url='https://github.com/arcanii/Flow-Terminal'
 license=('MIT')

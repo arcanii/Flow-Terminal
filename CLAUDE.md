@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Flow is a terminal emulator in Rust (winit + wgpu) with a liquid-glass look and
-Claude built in. Its user manual is `docs/manual/`, a page a topic (install,
+Ai built in. Its user manual is `docs/manual/`, a page a topic (install,
 keys, the terminal, settings, themes, liquid styles, sound, shells, config
 keys, updates, the assistant, outside apps, images, flowapp, the SDK, games,
 demos), and `docs/` also describes the build (`how-it-is-built.md`,
