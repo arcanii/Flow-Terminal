@@ -329,6 +329,13 @@ known before it changed there; what was known:
 - **Languages:** Whisper finds the language itself, Japanese among them;
   a setting could hold it to `ui.language`.
 - **Snapshots** show it made up, hearing nothing.
+- **"Stop" said over and over:** from 0.1.52.4 a reading goes on until
+  what's said over it is understood, and `voice::STOPPING` has "stop"
+  and "stop stop" but no longer run, so "stop" said eight times went to
+  the assistant as a message (found in the last try before 0.1.52.4,
+  2026-12-25). Any run of one stopping word should only stop, as should
+  its likely mishearings if they can be told ("Sock." came for "Stop."
+  once).
 
 ## Linux: what's left
 
@@ -1945,3 +1952,15 @@ asked, and in Japanese 「AIを内蔵した、液体ガラスのターミナル�
 the .desktop file's `Comment`, the AUR's `pkgdesc`, and `package.sh`'s
 .deb description and its notices' first line. The Mac and Linux say it
 from their next release.
+
+## A start that hung once
+
+On 2026-12-25, with every core of the Windows PC busy, the first start of
+a newly built `flow.exe --snapshot` sat five minutes between making its
+window and the log's "GPU:" line, inside `Renderer::new`, then was
+stopped. About 70 more starts, busy and idle, didn't do it again, and
+nothing there had changed since 0.1.52.3, so the cause isn't known (a
+virus scanner reading the new program, or the graphics driver, are
+guesses). If it's seen again, take the threads' stacks before stopping it;
+a line in the log before each of `Renderer::new`'s steps (the instance,
+the adapter, the device) would say which one waits.
